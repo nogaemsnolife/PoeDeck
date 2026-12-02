@@ -1,10 +1,10 @@
-"""Official trade site live search.
+"""Official trade site live search, for either game (paths in games.Game).
 
 A live search is a WebSocket the trade site opens for a saved search. For every new listing the
 server pushes a short-lived signed token ({"result": "<JWT>", "count": n}; older servers sent
 {"new": [ids]}), which is then exchanged for the listing details over plain HTTP:
-GET /api/trade/fetch/<token or comma-separated ids>?query=<search id>. Both need the user's
-POESESSID cookie. Everything here runs in worker threads and reports to the UI through a queue:
+GET <fetch_path>/<token or comma-separated ids>?query=<search id>. Both need the user's
+POESESSID cookie, the same one for both games. Everything here runs in worker threads and reports to the UI through a queue:
 
     ("live_status",   (search_key, text))
     ("live_listings", [Listing, ...])
@@ -32,19 +32,15 @@ import urllib.request
 from dataclasses import dataclass, field
 
 from .config import HTTP_TIMEOUT, MAX_LIVE_SEARCHES, USER_AGENT
+from .games import GAMES, POE1, Game
 
 log = logging.getLogger("poedeck.trade")
 
 TRADE_HOST = "www.pathofexile.com"
 TRADE_ORIGIN = f"https://{TRADE_HOST}"
-LIVE_PATH = "/api/trade/live/{league}/{search_id}"
-FETCH_URL = f"{TRADE_ORIGIN}/api/trade/fetch/{{what}}?query={{search_id}}"
-SEARCH_PAGE_URL = f"{TRADE_ORIGIN}/trade/search/{{league}}/{{search_id}}"
 # NPC-market listings carry a hideout_token instead of a whisper. The trade site's "Travel to Hideout"
-# button posts {"token": hideout_token} to the whisper endpoint (policy trade-whisper-request-limit,
-# 15 requests per minute per account). Set to None to hide the Travel button.
-HIDEOUT_TRAVEL_URL: str | None = f"{TRADE_ORIGIN}/api/trade/whisper"
-SEARCH_URL_RE = re.compile(r"pathofexile\.com/trade/search/(?P<league>[^/?#]+)/(?P<id>[^/?#]+)")
+# button posts {"token": hideout_token} to the game's whisper_path (policy trade-whisper-request-limit,
+# 15 requests per minute per account).
 
 FETCH_BATCH = 10            # ids per fetch request (server maximum)
 FETCH_MIN_INTERVAL_S = 1.0  # spacing between fetch requests on top of the server's rate limit headers
@@ -61,6 +57,7 @@ RECONNECT_MAX_S = 120
 # ----------------------------------------------------------------------------
 @dataclass
 class LiveSearch:
+    game: str            # Game.code
     league: str
     id: str
     label: str = ""
@@ -68,31 +65,38 @@ class LiveSearch:
 
     @property
     def key(self) -> str:
-        return f"{self.league}/{self.id}"
+        return f"{self.game}/{self.league}/{self.id}"
 
     @property
     def page_url(self) -> str:
-        return SEARCH_PAGE_URL.format(league=urllib.parse.quote(self.league), search_id=self.id)
+        return TRADE_ORIGIN + GAMES[self.game].search_page_path.format(league=urllib.parse.quote(self.league),
+                                                                       search_id=self.id)
+
+    def path(self, template: str, **fields: str) -> str:
+        return template.format(league=urllib.parse.quote(self.league), search_id=self.id, **fields)
 
     @classmethod
     def from_url(cls, url: str, label: str = "") -> "LiveSearch | None":
-        m = SEARCH_URL_RE.search(url.strip())
-        if not m:
-            return None
-        league = urllib.parse.unquote(m.group("league"))
-        return cls(league=league, id=m.group("id"), label=label.strip() or f"{league} search")
+        """A search page URL of either game; the URL itself tells which."""
+        for game in GAMES.values():
+            m = game.search_url_re.search(url.strip())
+            if m:
+                league = urllib.parse.unquote(m.group("league"))
+                return cls(game=game.code, league=league, id=m.group("id"), label=label.strip() or f"{league} search")
+        return None
 
     @classmethod
     def from_dict(cls, d: dict) -> "LiveSearch":
-        return cls(league=str(d.get("league", "")), id=str(d.get("id", "")),
+        return cls(game=str(d.get("game", POE1.code)), league=str(d.get("league", "")), id=str(d.get("id", "")),
                    label=str(d.get("label", "")), enabled=bool(d.get("enabled", True)))
 
     def to_dict(self) -> dict:
-        return {"league": self.league, "id": self.id, "label": self.label, "enabled": self.enabled}
+        return {"game": self.game, "league": self.league, "id": self.id, "label": self.label, "enabled": self.enabled}
 
 
 @dataclass
 class Listing:
+    game: str            # Game.code of the search it came from
     search_key: str
     search_label: str
     listing_id: str
@@ -343,9 +347,10 @@ def _online_text(account: dict) -> str:
 
 _MARKUP_RE = re.compile(r"\[([^\]|]*)\|([^\]]*)\]|\[([^\]]*)\]")
 # (item field, kind) in the order the game tooltip shows them
-_MOD_FIELDS = (("enchantMods", "enchant"), ("scourgeMods", "enchant"), ("implicitMods", "implicit"),
-               ("fracturedMods", "fractured"), ("explicitMods", "explicit"), ("craftedMods", "crafted"),
-               ("crucibleMods", "crafted"), ("veiledMods", "crafted"), ("utilityMods", "explicit"))
+_MOD_FIELDS = (("enchantMods", "enchant"), ("scourgeMods", "enchant"), ("runeMods", "enchant"),
+               ("implicitMods", "implicit"), ("fracturedMods", "fractured"), ("explicitMods", "explicit"),
+               ("desecratedMods", "explicit"), ("craftedMods", "crafted"), ("crucibleMods", "crafted"),
+               ("veiledMods", "crafted"), ("utilityMods", "explicit"))
 
 
 def _plain(text: str) -> str:
@@ -369,7 +374,8 @@ def _sockets_text(sockets: list) -> str:
     groups: dict[int, list[str]] = {}
     for s in sockets:
         if isinstance(s, dict):
-            groups.setdefault(int(s.get("group", 0)), []).append(str(s.get("sColour") or s.get("attr") or "?"))
+            groups.setdefault(int(s.get("group", 0)), []).append(str(s.get("sColour") or s.get("attr")
+                                                                     or s.get("type") or "?"))
     return " ".join("-".join(g) for _, g in sorted(groups.items()))
 
 
@@ -431,7 +437,7 @@ def parse_listing(entry: dict, search: LiveSearch) -> Listing:
     type_line = it.get("typeLine") or it.get("baseType") or ""
     full_name = f"{name} {type_line}".strip() if name and type_line and name != type_line else (name or type_line)
     return Listing(
-        search_key=search.key, search_label=search.label, listing_id=str(entry.get("id", "")),
+        game=search.game, search_key=search.key, search_label=search.label, listing_id=str(entry.get("id", "")),
         name=full_name or "item", price=price_text, seller=str(account.get("name", "")),
         online=_online_text(account), whisper=str(li.get("whisper") or ""),
         hideout_token=str(li.get("hideout_token") or ""), indexed=str(li.get("indexed") or ""),
@@ -439,18 +445,17 @@ def parse_listing(entry: dict, search: LiveSearch) -> Listing:
     )
 
 
-def travel_to_hideout(token: str, session_id: str, search: LiveSearch | None = None) -> str:
+def travel_to_hideout(hit: Listing, session_id: str, search: LiveSearch | None = None) -> str:
     """Ask the trade site to move the player's character to the seller's hideout (user-initiated only).
 
-    Returns a short status text. Requires HIDEOUT_TRAVEL_URL to be known. The X-Requested-With header
-    marks the request as the site's own XHR; without it GGG answers 403 Forbidden.
+    Returns a short status text. The X-Requested-With header marks the request as the site's own XHR;
+    without it GGG answers 403 Forbidden.
     """
-    if not HIDEOUT_TRAVEL_URL:
-        return "travel endpoint not configured"
-    body = json.dumps({"token": token}).encode("utf-8")
+    game: Game = GAMES[hit.game]
+    body = json.dumps({"token": hit.hideout_token}).encode("utf-8")
     extra = {"Content-Type": "application/json", "Accept": "*/*", "X-Requested-With": "XMLHttpRequest",
-             "Referer": search.page_url if search else f"{TRADE_ORIGIN}/trade"}
-    req = urllib.request.Request(HIDEOUT_TRAVEL_URL, data=body, method="POST",
+             "Referer": search.page_url if search else TRADE_ORIGIN}
+    req = urllib.request.Request(TRADE_ORIGIN + game.whisper_path, data=body, method="POST",
                                  headers=_trade_headers(session_id, extra))
     try:
         with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT) as resp:
@@ -480,7 +485,8 @@ def fetch_listings(what: "str | list[str]", search: LiveSearch, session_id: str,
     out: list[Listing] = []
     batches = [what] if isinstance(what, str) else [what[i:i + FETCH_BATCH] for i in range(0, len(what), FETCH_BATCH)]
     for batch in batches:
-        url = FETCH_URL.format(what=batch if isinstance(batch, str) else ",".join(batch), search_id=search.id)
+        url = TRADE_ORIGIN + search.path(GAMES[search.game].fetch_path,
+                                         what=batch if isinstance(batch, str) else ",".join(batch))
         req = urllib.request.Request(url, headers=_trade_headers(session_id, {"Accept": "application/json"}))
         for attempt in range(2):
             limiter.wait()
@@ -544,7 +550,7 @@ class LiveSearchWorker(threading.Thread):
             self.ws = ws
             try:
                 self._status("connecting…")
-                path = LIVE_PATH.format(league=urllib.parse.quote(self.search.league), search_id=self.search.id)
+                path = self.search.path(GAMES[self.search.game].live_path)
                 ws.connect(TRADE_HOST, path, _trade_headers(self.session_id))
                 log.info("live %s: connected", self.search.label)
                 self._status("connected")

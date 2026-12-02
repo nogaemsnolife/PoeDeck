@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import re
 
-from .config import CURRENCY
+from .games import CURRENCY
 
 # Word-level abbreviations for unique variant labels, so the hint fits on the item's row.
 ABBREVIATIONS = {
@@ -38,11 +38,12 @@ def fmt_change(c: float | None, approx: bool = False) -> str:
     return f"{'~' if approx else ''}{sign}{c:.1f}%"
 
 
-def fmt_price(chaos: float, divine_rate: float | None, key: str) -> tuple[str, bool]:
-    """Return (text, in_divines). Prices above half a divine are shown in divines; Divine Orb itself in chaos."""
-    if key != f"{CURRENCY}:divine" and divine_rate and chaos >= divine_rate * 0.5:
-        return f"{fmt_num(chaos / divine_rate)} div", True
-    return f"{fmt_num(chaos)} c", False
+def fmt_price(price: float, divine_rate: float | None, key: str, unit: str) -> tuple[str, bool]:
+    """Return (text, in_divines). `price` is in the game's base currency, whose suffix is `unit`.
+    Prices above half a divine are shown in divines; Divine Orb itself in the base currency."""
+    if key != f"{CURRENCY}:divine" and divine_rate and price >= divine_rate * 0.5:
+        return f"{fmt_num(price / divine_rate)} div", True
+    return f"{fmt_num(price)} {unit}", False
 
 
 def abbreviate(text: str, limit: int = SUB_MAX_CHARS) -> str:

@@ -1,6 +1,6 @@
 # PoeDeck
 
-Minimal price dashboard for Path of Exile, built for a small always-on secondary monitor.
+Minimal price dashboard for Path of Exile 1 and 2, built for a small always-on secondary monitor.
 Pulls currency and unique item prices from [poe.ninja](https://poe.ninja) and refreshes them
 on a timer, and can watch official trade site live searches. Pure Python, standard library only,
 ~50 MB RAM, idle CPU near zero.
@@ -38,10 +38,16 @@ pythonw main.py
 
 ## Features
 
+- `PoE 1` / `PoE 2` switch next to the page tabs. Only the chosen game is fetched and only its live
+  searches run; league, selected items and live searches are kept per game.
 - League dropdown; "Auto (current SC)" picks the current softcore challenge league.
-- Pick any currency or unique item (weapons, armours, accessories, flasks, jewels, maps, relics, tinctures)
-  from the settings window with search. Unique variants and 5L/6L are separate entries.
-- Prices in chaos, or in divines above half a divine.
+- PoE 1: pick any currency, tattoo, runegraft or unique item (weapons, armours, accessories, flasks,
+  jewels, maps, relics, tinctures) from the settings window with search. Unique variants and 5L/6L
+  are separate entries. PoE 2: currency exchange categories (currency, fragments, runes, essences,
+  soul cores, idols, abyss, breach, delirium, ritual, expedition, verisium, gems); poe.ninja has no
+  PoE 2 unique prices.
+- Prices in chaos (PoE 1) or exalted (PoE 2), or in divines above half a divine.
+- PoE 1 farm pages: NM boss rush and Maven invitations compare what a run costs with what it drops.
 - Price change column with a selectable window: 24h (default), 6h, 1h from a local price history
   the app records on every refresh, or poe.ninja's own 7d figure. A `~` marks a change measured
   against a point whose age differs noticeably from the window (e.g. right after a restart).
@@ -49,7 +55,7 @@ pythonw main.py
 - Layout switches to 2-3 columns when the window is wide enough.
 - Configurable refresh interval, font size, always-on-top. Window size and position are remembered.
 - Hotkeys: `F5` refresh, `Ctrl+,` settings.
-- Trade site live searches (up to 5): paste a search URL, and new listings appear in a panel at the
+- Trade site live searches (up to 5 per game): paste a search URL, and new listings appear in a panel at the
   bottom with a sound and a popup. Listings sold through the NPC market (the current default) are
   tagged `NPC` and get a `Travel` button that asks the trade site to move your character to the
   seller's hideout, exactly like the site's own button; it is never triggered automatically.
@@ -62,12 +68,14 @@ pythonw main.py
 |---|---|
 | `main.py` | entry point (`pythonw main.py` or `python -m poedeck`) |
 | `poedeck/ui.py` | tkinter windows: dashboard, settings, live panel |
+| `poedeck/games.py` | what differs between PoE 1 and 2: poe.ninja endpoints and categories, units, trade paths |
 | `poedeck/ninja.py` | poe.ninja data layer and local price history |
+| `poedeck/farm.py` | PoE 1 farm pages: NM boss rush, Maven invitations |
 | `poedeck/trade.py` | trade site live search: WebSocket client, listing fetch, rate limiting |
 | `poedeck/config.py`, `poedeck/format.py` | settings and constants, text formatting |
 | `assets/poedeck.ico` | application icon |
 | `.github/workflows/` | CI on every push; a `v*` tag builds the exe with Nuitka and publishes a release |
-| `config.json` | created on first run; league, selected items, options, live searches, POESESSID |
+| `config.json` | created on first run; game, per-game league and selected items, options, live searches, POESESSID |
 | `icons/` | cached item icons |
 | `history.json` | local price history for the 1h/6h/24h change windows (3 days retention) |
 | `poedeck.log` | runtime log (live search messages, fetch results, errors); no cookie or seller names |
@@ -75,8 +83,8 @@ pythonw main.py
 ## Notes
 
 poe.ninja has no documented public API; the endpoints used here are the ones the site itself calls
-(`/poe1/api/economy/...`). If they change, the URL constants at the top of `poedeck.py` are the only
-place to update.
+(`/poe1/api/economy/...`, `/poe2/api/economy/...`). If they change, `poedeck/games.py` and the path
+constants at the top of `poedeck/ninja.py` are the only places to update.
 
 ### Making a release
 

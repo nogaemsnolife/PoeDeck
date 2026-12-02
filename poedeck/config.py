@@ -7,6 +7,7 @@ import sys
 from dataclasses import dataclass, field
 
 from . import __version__
+from .games import CURRENCY, GAMES, POE1
 
 SOURCE_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -103,30 +104,6 @@ USER_AGENT = f"PoeDeck/{__version__} (github.com/nogaemsnolife/PoeDeck)"
 HTTP_TIMEOUT = 30
 
 AUTO_LEAGUE = "auto"  # sentinel: pick the current softcore challenge league
-CURRENCY = "Currency"
-
-# (poe.ninja API type, human label). Order is used in the settings category dropdown.
-CATEGORIES: list[tuple[str, str]] = [
-    (CURRENCY, "Currency"),
-    ("Tattoo", "Tattoos"),
-    ("Runegraft", "Runegrafts"),
-    ("UniqueWeapon", "Unique Weapons"),
-    ("UniqueArmour", "Unique Armours"),
-    ("UniqueAccessory", "Unique Accessories"),
-    ("UniqueFlask", "Unique Flasks"),
-    ("UniqueJewel", "Unique Jewels"),
-    ("UniqueMap", "Unique Maps"),
-    ("UniqueRelic", "Unique Relics"),
-    ("UniqueTincture", "Unique Tinctures"),
-]
-CATEGORY_LABEL = dict(CATEGORIES)
-# categories poe.ninja serves from the currency exchange endpoint (the rest come from stash item overviews)
-EXCHANGE_CATEGORIES = frozenset({CURRENCY, "Tattoo", "Runegraft", "Fragment"})
-
-DEFAULT_SELECTED = [
-    f"{CURRENCY}:divine", f"{CURRENCY}:exalted", f"{CURRENCY}:mirror", f"{CURRENCY}:ancient-orb",
-    f"{CURRENCY}:annul", f"{CURRENCY}:fracturing-orb", f"{CURRENCY}:sacred-orb",
-]
 
 # Price-change windows. "7d" is poe.ninja's own weekly figure; the others come from
 # the local price history this app records on every refresh.
@@ -150,8 +127,9 @@ LIVE_POPUP_SECONDS = 8
 
 @dataclass
 class Config:
-    league: str = AUTO_LEAGUE
-    selected: list[str] = field(default_factory=lambda: list(DEFAULT_SELECTED))  # "<Category>:<id>"
+    game: str = POE1.code        # the only game whose prices and live searches are fetched
+    leagues: dict[str, str] = field(default_factory=dict)            # game -> league name or AUTO_LEAGUE
+    selections: dict[str, list[str]] = field(default_factory=dict)   # game -> ["<Category>:<id>"]
     interval_min: int = 10
     font_size: int = 14
     geometry: str = "460x360+100+100"
@@ -161,9 +139,22 @@ class Config:
     page: str = "prices"         # main window page: one of the PAGES codes in ui.py
     # official trade site live search
     poesessid: str = ""          # session cookie, provided by the user, stored only in this file
-    live_searches: list[dict] = field(default_factory=list)  # {"league", "id", "label", "enabled"}
+    live_searches: list[dict] = field(default_factory=list)  # {"game", "league", "id", "label", "enabled"}
     live_sound: bool = True
     live_popup: bool = True
+
+    @property
+    def league(self) -> str:
+        return self.leagues.get(self.game, AUTO_LEAGUE)
+
+    @league.setter
+    def league(self, value: str) -> None:
+        self.leagues[self.game] = value
+
+    @property
+    def selected(self) -> list[str]:
+        """The current game's selection; the list is shared, so changes to it persist."""
+        return self.selections.setdefault(self.game, list(GAMES[self.game].default_selected))
 
     @classmethod
     def load(cls) -> "Config":
@@ -171,17 +162,26 @@ class Config:
         try:
             with open(CONFIG_PATH, "r", encoding="utf-8") as f:
                 data = json.load(f)
+            # configs before PoE 2 support kept one league and selection, both for PoE 1
+            if isinstance(data.get("league"), str):
+                data.setdefault("leagues", {POE1.code: data["league"]})
+            if isinstance(data.get("selected"), list):
+                # v0.1 stored bare currency ids
+                data.setdefault("selections", {POE1.code: [k if ":" in k else f"{CURRENCY}:{k}"
+                                                           for k in data["selected"]]})
             for k, v in data.items():
-                if hasattr(cfg, k):
+                if k in cls.__dataclass_fields__:
                     setattr(cfg, k, v)
         except (OSError, json.JSONDecodeError):
             pass
+        if cfg.game not in GAMES:
+            cfg.game = POE1.code
         cfg.interval_min = max(1, int(cfg.interval_min))
         if cfg.change_window not in CHANGE_SECONDS:
             cfg.change_window = "24h"
-        # migrate v0.1 configs that stored bare currency ids
-        cfg.selected = [k if ":" in k else f"{CURRENCY}:{k}" for k in cfg.selected]
         cfg.live_searches = [s for s in cfg.live_searches if isinstance(s, dict) and s.get("id") and s.get("league")]
+        for s in cfg.live_searches:
+            s.setdefault("game", POE1.code)
         return cfg
 
     def save(self) -> None:

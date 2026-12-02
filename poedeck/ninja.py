@@ -1,4 +1,4 @@
-"""poe.ninja data layer: leagues, exchange (currency, tattoos, runegrafts) and unique prices, icons, local price history."""
+"""poe.ninja data layer for either game: leagues, exchange and unique prices, icons, local price history."""
 from __future__ import annotations
 
 import json
@@ -8,36 +8,38 @@ import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
 
-from .config import CURRENCY, EXCHANGE_CATEGORIES, HISTORY_KEEP_S, HISTORY_MIN_GAP_S, HTTP_TIMEOUT, ICON_DIR, USER_AGENT
+from .config import HISTORY_KEEP_S, HISTORY_MIN_GAP_S, HTTP_TIMEOUT, ICON_DIR, USER_AGENT
+from .games import CURRENCY, Game
 
-API_BASE = "https://poe.ninja/poe1/api/economy"
-LEAGUES_URL = f"{API_BASE}/leagues"
-EXCHANGE_URL = f"{API_BASE}/exchange/current/overview?league={{league}}&type={{type}}"
-ITEM_URL = f"{API_BASE}/stash/current/item/overview?league={{league}}&type={{type}}"
+LEAGUES_PATH = "/leagues"
+EXCHANGE_PATH = "/exchange/current/overview?league={league}&type={type}"
+ITEM_PATH = "/stash/current/item/overview?league={league}&type={type}"
 IMAGE_HOST = "https://web.poecdn.com"  # currency image paths in the API are relative to this host
 
 
 @dataclass
 class Item:
-    key: str            # "<Category>:<id>", stable across refreshes
+    game: str           # Game.code
+    key: str            # "<Category>:<id>", stable across refreshes, unique within its game
     category: str
     name: str
     sub: str            # secondary text: variant / link count
     group: str          # exchange categories: API category; uniques: base type
-    chaos: float
+    price: float        # in the game's base_currency
     change_7d: float | None
     icon_url: str
 
     @property
     def icon_file(self) -> str:
         safe = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in self.key.replace(":", "_"))
-        return os.path.join(ICON_DIR, safe + ".png")
+        return os.path.join(ICON_DIR, self.game, safe + ".png")
 
 
 @dataclass
 class Snapshot:
+    game: str
     league: str
-    divine_rate: float | None = None          # chaos per divine
+    divine_rate: float | None = None          # base_currency per divine
     items: dict[str, dict[str, Item]] = field(default_factory=dict)  # category -> key -> Item
     fetched: dict[str, float] = field(default_factory=dict)          # category -> timestamp
     updated_at: float = 0.0
@@ -46,9 +48,13 @@ class Snapshot:
         cat = key.split(":", 1)[0]
         return self.items.get(cat, {}).get(key)
 
+    @property
+    def history_scope(self) -> str:
+        return f"{self.game}/{self.league}"
+
 
 class History:
-    """Local price history: league -> item key -> [[timestamp, chaos], ...] (oldest first).
+    """Local price history: "<game>/<league>" -> item key -> [[timestamp, price], ...] (oldest first).
 
     poe.ninja only exposes daily history, so short change windows are computed from the
     prices this app itself observed. The newest point survives restarts, so after a restart
@@ -62,17 +68,18 @@ class History:
             with open(path, "r", encoding="utf-8") as f:
                 raw = json.load(f)
             if isinstance(raw, dict):
-                self.data = raw
+                # files before PoE 2 support are keyed by bare PoE 1 league names (which never contain "/")
+                self.data = {k if "/" in k else f"poe1/{k}": v for k, v in raw.items()}
         except (OSError, json.JSONDecodeError):
             pass
 
-    def record(self, league: str, items: list[Item], ts: float) -> None:
-        per_league = self.data.setdefault(league, {})
+    def record(self, scope: str, items: list[Item], ts: float) -> None:
+        per_league = self.data.setdefault(scope, {})
         for it in items:
             pts = per_league.setdefault(it.key, [])
             if pts and ts - pts[-1][0] < HISTORY_MIN_GAP_S:
                 continue
-            pts.append([ts, it.chaos])
+            pts.append([ts, it.price])
             # drop points older than the retention window, but always keep the newest of them
             # so a change can still be measured after a long pause or a restart
             cutoff = ts - HISTORY_KEEP_S
@@ -80,24 +87,24 @@ class History:
                 pts.pop(0)
         self.save()
 
-    def change(self, league: str, key: str, chaos_now: float, window_s: int, now: float) -> tuple[float | None, bool]:
+    def change(self, scope: str, key: str, price_now: float, window_s: int, now: float) -> tuple[float | None, bool]:
         """Return (percent change, approximate) against the stored point closest to `now - window_s`.
 
         The point recorded in the current refresh is ignored. If the closest point's age differs
         from the window by more than 20 %, `approximate` is True (rendered with a "~").
         """
-        pts = self.data.get(league, {}).get(key)
+        pts = self.data.get(scope, {}).get(key)
         if not pts:
             return None, False
         target = now - window_s
         candidates = [pt for pt in pts if pt[0] <= now - HISTORY_MIN_GAP_S]
         if not candidates:
             return None, False
-        ref_ts, ref_chaos = min(candidates, key=lambda pt: abs(pt[0] - target))
-        if ref_chaos <= 0:
+        ref_ts, ref_price = min(candidates, key=lambda pt: abs(pt[0] - target))
+        if ref_price <= 0:
             return None, False
         approx = abs((now - ref_ts) - window_s) > 0.2 * window_s
-        return (chaos_now / ref_chaos - 1.0) * 100.0, approx
+        return (price_now / ref_price - 1.0) * 100.0, approx
 
     def save(self) -> None:
         tmp = self.path + ".tmp"
@@ -115,27 +122,35 @@ def http_get_json(url: str):
         return json.loads(resp.read().decode("utf-8"))
 
 
-def fetch_leagues() -> list[str]:
-    data = http_get_json(LEAGUES_URL)
+def fetch_leagues(game: Game) -> list[str]:
+    data = http_get_json(game.ninja_api + LEAGUES_PATH)
     return [entry["name"] for entry in data if "name" in entry]
 
 
 def pick_softcore_league(leagues: list[str]) -> str:
     """First league that is neither hardcore nor permanent = current softcore challenge league."""
     for name in leagues:
-        if name.lower().startswith("hardcore") or name in ("Standard", "Hardcore"):
+        if name.lower().startswith(("hardcore", "hc ")) or name in ("Standard", "Hardcore"):  # PoE 2: "HC ..."
             continue
         return name
     return "Standard"
 
 
-def fetch_exchange(league: str, category: str) -> tuple[dict[str, Item], float | None]:
-    """Items of an exchange category (Currency, Tattoo, Runegraft) and the divine rate the response carries."""
-    data = http_get_json(EXCHANGE_URL.format(league=urllib.parse.quote(league), type=category))
+def fetch_exchange(game: Game, league: str, category: str) -> tuple[dict[str, Item], float | None]:
+    """Items of an exchange category and the divine rate, both in the game's base currency.
+
+    poe.ninja quotes exchange prices in a per-game primary currency (chaos for PoE 1, divine for
+    PoE 2) and gives "rates": how many of each other core currency one primary buys.
+    """
+    data = http_get_json(game.ninja_api + EXCHANGE_PATH.format(league=urllib.parse.quote(league), type=category))
     meta = {it["id"]: it for it in data.get("items", [])}
     core = data.get("core", {})
-    rate = core.get("rates", {}).get("divine")
-    divine_rate = 1.0 / float(rate) if rate else None
+    primary, rates = core.get("primary"), core.get("rates", {})
+    to_base = 1.0 if primary == game.base_currency else rates.get(game.base_currency)
+    if not to_base:
+        raise ValueError(f"poe.ninja gave no {game.base_currency} rate for {category}")
+    divines_per_primary = 1.0 if primary == "divine" else rates.get("divine")
+    divine_rate = to_base / divines_per_primary if divines_per_primary else None
 
     items: dict[str, Item] = {}
     for raw in data.get("lines", []):
@@ -147,30 +162,31 @@ def fetch_exchange(league: str, category: str) -> tuple[dict[str, Item], float |
         image = m.get("image", "")
         key = f"{category}:{cid}"
         items[key] = Item(
-            key=key, category=category, name=m.get("name", cid), sub="", group=m.get("category", "Other"),
-            chaos=float(raw.get("primaryValue") or 0.0),
+            game=game.code, key=key, category=category, name=m.get("name", cid), sub="",
+            group=m.get("category", "Other"), price=float(raw.get("primaryValue") or 0.0) * to_base,
             change_7d=float(change) if change is not None else None,
             icon_url=(image if image.startswith("http") else IMAGE_HOST + image) if image else "",
         )
     return items, divine_rate
 
 
-def fetch_currency(league: str) -> tuple[dict[str, Item], float | None]:
-    items, divine_rate = fetch_exchange(league, CURRENCY)
+def fetch_currency(game: Game, league: str) -> tuple[dict[str, Item], float | None]:
+    items, divine_rate = fetch_exchange(game, league, CURRENCY)
     if divine_rate is None and f"{CURRENCY}:divine" in items:
-        divine_rate = items[f"{CURRENCY}:divine"].chaos
+        divine_rate = items[f"{CURRENCY}:divine"].price
     return items, divine_rate
 
 
-def fetch_category(league: str, category: str) -> dict[str, Item]:
+def fetch_category(game: Game, league: str, category: str) -> dict[str, Item]:
     """Any non-currency category, from whichever endpoint poe.ninja serves it on."""
-    if category in EXCHANGE_CATEGORIES:
-        return fetch_exchange(league, category)[0]
-    return fetch_uniques(league, category)
+    if category in game.exchange_categories:
+        return fetch_exchange(game, league, category)[0]
+    return fetch_uniques(game, league, category)
 
 
-def fetch_uniques(league: str, category: str) -> dict[str, Item]:
-    data = http_get_json(ITEM_URL.format(league=urllib.parse.quote(league), type=category))
+def fetch_uniques(game: Game, league: str, category: str) -> dict[str, Item]:
+    """Stash item overviews quote chaosValue; only PoE 1 has them, and its base currency is chaos."""
+    data = http_get_json(game.ninja_api + ITEM_PATH.format(league=urllib.parse.quote(league), type=category))
     items: dict[str, Item] = {}
     for raw in data.get("lines", []):
         did = raw.get("detailsId")
@@ -185,8 +201,8 @@ def fetch_uniques(league: str, category: str) -> dict[str, Item]:
         change = (raw.get("sparkLine") or {}).get("totalChange")
         key = f"{category}:{did}"
         items[key] = Item(
-            key=key, category=category, name=raw.get("name", did), sub=" · ".join(bits),
-            group=raw.get("baseType") or "", chaos=float(raw.get("chaosValue") or 0.0),
+            game=game.code, key=key, category=category, name=raw.get("name", did), sub=" · ".join(bits),
+            group=raw.get("baseType") or "", price=float(raw.get("chaosValue") or 0.0),
             change_7d=float(change) if change is not None else None, icon_url=raw.get("icon") or "",
         )
     return items
@@ -195,11 +211,11 @@ def fetch_uniques(league: str, category: str) -> dict[str, Item]:
 def download_icons(items: list[Item]) -> int:
     """Download icons that are not cached yet. Returns how many were fetched. Runs in a worker thread."""
     fetched = 0
-    os.makedirs(ICON_DIR, exist_ok=True)
     for it in items:
         if not it.icon_url or os.path.exists(it.icon_file):
             continue
         try:
+            os.makedirs(os.path.dirname(it.icon_file), exist_ok=True)
             req = urllib.request.Request(it.icon_url, headers={"User-Agent": USER_AGENT})
             with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT) as resp:
                 data = resp.read()

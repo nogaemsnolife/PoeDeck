@@ -1,4 +1,4 @@
-"""Farming overviews shown as extra pages of the main window.
+"""Farming overviews shown as extra pages of the main window (PoE 1 only, so prices are chaos).
 
 NM boss rush: Nightmare Map price against the uber fragments each Nightmare map area can drop.
 Area -> fragment table from https://www.poewiki.net/wiki/Nightmare_Map (3.28+: each boss drops
@@ -121,7 +121,7 @@ def stakes_value(snap: Snapshot, stakes: tuple[Stake, ...]) -> float | None:
     items = [stake_item(snap, s) for s in stakes]
     if any(it is None for it in items):
         return None
-    return sum(it.chaos * s.count for it, s in zip(items, stakes))
+    return sum(it.price * s.count for it, s in zip(items, stakes))
 
 
 def maven_items(snap: Snapshot) -> list[Item]:

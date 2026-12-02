@@ -15,14 +15,15 @@ import webbrowser
 from tkinter import font as tkfont
 from tkinter import ttk
 
-from .config import (AUTO_LEAGUE, CATEGORIES, CATEGORY_LABEL, CHANGE_LABEL, CHANGE_SECONDS, CHANGE_WINDOWS,
-                     APP_DIR, APP_ICON, CONFIG_PATH, CURRENCY, EXCHANGE_CATEGORIES, HISTORY_PATH, debug_paths,
-                     LIVE_HIT_TTL_S, LIVE_MAX_HITS, LIVE_POPUP_SECONDS, LOG_PATH, MAX_LIST_ROWS, MAX_LIVE_SEARCHES, Config)
+from .config import (AUTO_LEAGUE, CHANGE_LABEL, CHANGE_SECONDS, CHANGE_WINDOWS, APP_DIR, APP_ICON, CONFIG_PATH,
+                     HISTORY_PATH, debug_paths, LIVE_HIT_TTL_S, LIVE_MAX_HITS, LIVE_POPUP_SECONDS, LOG_PATH,
+                     MAX_LIST_ROWS, MAX_LIVE_SEARCHES, Config)
 from . import __version__, farm
 from .format import abbreviate, fmt_change, fmt_num, fmt_price
+from .games import CURRENCY, GAMES, POE1, Game
 from .ninja import (History, Item, Snapshot, describe_error, download_icons, fetch_category, fetch_currency,
                     fetch_leagues, pick_softcore_league)
-from .trade import HIDEOUT_TRAVEL_URL, Listing, LiveManager, LiveSearch, travel_to_hideout
+from .trade import Listing, LiveManager, LiveSearch, travel_to_hideout
 
 # Dark palette
 BG = "#15171c"
@@ -42,7 +43,9 @@ DETAIL_COLORS = {"prop": FG_DIM, "enchant": FG_CRAFTED, "implicit": FG, "fractur
 log = logging.getLogger("poedeck.ui")
 
 LIVE_SETTINGS = "__live__"   # pseudo-category in the settings dropdown
-PAGES = [("prices", "Prices"), ("nm", "NM boss rush"), ("maven", "Maven invitations")]  # (code, tab label)
+# main window pages: (code, tab label, games that have it)
+PAGES = [("prices", "Prices", tuple(GAMES)), ("nm", "NM rush", (POE1.code,)),
+         ("maven", "Maven", (POE1.code,))]
 FARM_PAGE_ITEMS = {"nm": farm.nm_items, "maven": farm.maven_items}  # farm pages: items they show
 LIVE_SETTINGS_LABEL = "Live searches (trade site)"
 
@@ -82,7 +85,7 @@ def play_alert() -> None:
 
 
 def _chaos(value: float) -> str:
-    """Farm pages price in chaos only, so costs and drops compare at a glance."""
+    """Farm pages (PoE 1 only) price in chaos only, so costs and drops compare at a glance."""
     return f"{fmt_num(value)} c"
 
 
@@ -220,6 +223,10 @@ class App:
         self.root.bind_all("<Control-KeyPress>", on_ctrl_key)
         self.root.bind_all("<Button-3>", on_right_click)
 
+    @property
+    def game(self) -> Game:
+        return GAMES[self.cfg.game]
+
     def _font(self, delta: int = 0, bold: bool = False, underline: bool = False):
         font = ("Segoe UI", self.cfg.font_size + delta, "bold" if bold else "normal")
         return font + ("underline",) if underline else font
@@ -235,18 +242,22 @@ class App:
         self.league_box.pack(side="left")
         self.league_box.bind("<<ComboboxSelected>>", self.on_league_changed)
 
-        if self.cfg.page not in dict(PAGES):
-            self.cfg.page = PAGES[0][0]
-        # page tabs: a strip of their own under the header, which is already full at the default width
+        # page tabs and the game switch: a strip of their own under the header, which is already full
+        # at the default width
         tabs = tk.Frame(self.root, bg=BG_HEAD, padx=8)
         tabs.pack(fill="x")
+        self.game_labels: dict[str, tk.Label] = {}
+        for code, game in reversed(GAMES.items()):  # packed from the right
+            lbl = tk.Label(tabs, text=game.label, bg=BG_HEAD, font=self._font(-3), cursor="hand2", padx=4, pady=2)
+            lbl.pack(side="right")
+            lbl.bind("<Button-1>", lambda e, c=code: self._switch_game(c))
+            self.game_labels[code] = lbl
         self.tab_labels: dict[str, tk.Label] = {}
-        for code, label in PAGES:
+        for code, label, _games in PAGES:
             tab = tk.Label(tabs, text=label, bg=BG_HEAD, font=self._font(-3), cursor="hand2", padx=6, pady=2)
-            tab.pack(side="left")
             tab.bind("<Button-1>", lambda e, c=code: self._switch_page(c))
             self.tab_labels[code] = tab
-        self._style_tabs()
+        self._layout_tabs()
 
         self._icon_button(head, "⚙", self.open_settings).pack(side="right", padx=(4, 0))
         self._icon_button(head, "↻", self.refresh_now).pack(side="right")
@@ -262,10 +273,41 @@ class App:
         self.body.pack(fill="both", expand=True)
         self.body.bind("<Configure>", self._on_body_resize)
 
-    def _style_tabs(self):
+    def _layout_tabs(self):
+        """Show the current game's pages, falling back to the first one, and mark the current page and game."""
+        pages = [code for code, _, games in PAGES if self.cfg.game in games]
+        if self.cfg.page not in pages:
+            self.cfg.page = pages[0]
         for code, tab in self.tab_labels.items():
-            on = code == self.cfg.page
-            tab.configure(fg=FG_ACCENT if on else FG_DIM, font=self._font(-3, bold=on, underline=on))
+            tab.pack_forget()
+            if code in pages:
+                tab.pack(side="left")
+        self._style_tabs()
+
+    def _style_tabs(self):
+        for labels, current in ((self.tab_labels, self.cfg.page), (self.game_labels, self.cfg.game)):
+            for code, lbl in labels.items():
+                on = code == current
+                lbl.configure(fg=FG_ACCENT if on else FG_DIM, font=self._font(-3, bold=on, underline=on))
+
+    def _switch_game(self, code: str):
+        """Everything of the other game stops: its live searches, fetches and on-screen data."""
+        if code == self.cfg.game:
+            return
+        self.cfg.game = code
+        self.cfg.save()
+        self._layout_tabs()
+        self.snapshot = None
+        self.leagues = []
+        self.loading_categories.clear()
+        self._refresh_league_box()
+        self.live_hits.clear()
+        self._apply_live()
+        if self.settings_win and self.settings_win.winfo_exists():
+            self._reset_settings_categories()
+        self._render()
+        self._sync_settings_list()
+        self.refresh_now()
 
     def _switch_page(self, code: str):
         if code == self.cfg.page:
@@ -305,7 +347,7 @@ class App:
 
     def _icon(self, item: Item) -> tk.PhotoImage:
         px = self._icon_px()
-        key = (item.key, px)
+        key = (item.icon_file, px)  # item keys repeat across games, icon files do not
         img = self.icons.get(key)
         if img is not None:
             return img
@@ -390,7 +432,7 @@ class App:
         cols = max(1, min(self.cols, len(present) or 1))
 
         if snap.divine_rate:
-            lbl = tk.Label(self.body, text=f"1 Divine = {fmt_num(snap.divine_rate)} c",
+            lbl = tk.Label(self.body, text=f"1 Divine = {fmt_num(snap.divine_rate)} {self.game.unit}",
                            bg=BG, fg=FG_DIVINE, font=self._font(-2, bold=True), anchor="w")
             lbl.grid(row=0, column=0, columnspan=cols, sticky="w", pady=(0, 6))
             self.row_widgets.append(lbl)
@@ -440,7 +482,7 @@ class App:
                      anchor="s").pack(side="left", fill="y", padx=(8, 4))
         self.row_widgets.append(cell)
 
-        price_txt, in_div = fmt_price(item.chaos, snap.divine_rate, item.key)
+        price_txt, in_div = fmt_price(item.price, snap.divine_rate, item.key, self.game.unit)
         price = tk.Label(frame, text=price_txt, bg=bg, fg=FG_DIVINE if in_div else FG_ACCENT,
                          font=self._font(bold=True), anchor="e", padx=6)
         price.grid(row=r, column=2, sticky="nsew")
@@ -478,7 +520,7 @@ class App:
         nm_map = farm.nightmare_map(snap)
         g.icon(nm_map, BG_ROW)
         g.label(farm.NM_MAP_NAME, 1, bg=BG_ROW, bold=True)
-        map_chaos = nm_map.chaos if nm_map else None
+        map_chaos = nm_map.price if nm_map else None
         if map_chaos is not None:
             g.label(_chaos(map_chaos), 2, FG_ACCENT, bold=True, bg=BG_ROW, anchor="e")
         else:
@@ -488,7 +530,7 @@ class App:
 
         frags = farm.items_by_name(snap, farm.FRAGMENT_CATEGORY)
         for area, fragments in farm.NM_AREAS:
-            known = [frags[f].chaos for f, _ in fragments if f in frags]
+            known = [frags[f].price for f, _ in fragments if f in frags]
             head = tk.Frame(g.frame, bg=BG)
             head.grid(row=g.r, column=1, sticky="nsew", pady=(10, 2))
             tk.Label(head, text=area, bg=BG, fg=FG_ACCENT, font=self._font(-2, True)).pack(side="left", padx=(6, 0))
@@ -507,7 +549,7 @@ class App:
                 g.icon(item, bg)
                 g.label(name, 1, delta=-1, bg=bg)
                 if item is not None:
-                    g.label(_chaos(item.chaos), 2, FG_ACCENT, -1, bg=bg, anchor="e")
+                    g.label(_chaos(item.price), 2, FG_ACCENT, -1, bg=bg, anchor="e")
                 else:
                     g.label("no data", 2, FG_DIM, -4, bg=bg, anchor="e")
                 g.label("", 3, bg=bg)
@@ -550,7 +592,7 @@ class App:
                     item = farm.stake_item(snap, stake)
                     g.icon(item, BG)
                     g.label(f"{stake.count:g}× {stake.name}", 1, FG_DIM, -3, columnspan=3)
-                    g.label(_signed_chaos(sign * item.chaos * stake.count) if item else "no data", 4, FG_DIM, -3,
+                    g.label(_signed_chaos(sign * item.price * stake.count) if item else "no data", 4, FG_DIM, -3,
                             anchor="e")
                     g.r += 1
 
@@ -567,7 +609,7 @@ class App:
         window_s = CHANGE_SECONDS.get(self.cfg.change_window)
         if window_s is None:
             return item.change_7d, False
-        return self.history.change(snap.league, item.key, item.chaos, window_s, snap.updated_at)
+        return self.history.change(snap.history_scope, item.key, item.price, window_s, snap.updated_at)
 
     # -- fetching ----------------------------------------------------------------------
     def _selected_categories(self) -> set[str]:
@@ -580,26 +622,27 @@ class App:
         self.fetching = True
         self.status_var.set("updating…")
         need_leagues = initial or not self.leagues
+        game = self.game
         cfg_league = self.cfg.league
         known_leagues = list(self.leagues)
         categories = (self._selected_categories() | set(self._page_categories())) - {CURRENCY}
 
         def worker():
             try:
-                leagues = fetch_leagues() if need_leagues else None
+                leagues = fetch_leagues(game) if need_leagues else None
                 league = cfg_league
                 if league == AUTO_LEAGUE:
                     league = pick_softcore_league(leagues or known_leagues)
-                snap = Snapshot(league=league)
-                snap.items[CURRENCY], snap.divine_rate = fetch_currency(league)
+                snap = Snapshot(game=game.code, league=league)
+                snap.items[CURRENCY], snap.divine_rate = fetch_currency(game, league)
                 snap.fetched[CURRENCY] = time.time()
                 for cat in sorted(categories):
-                    snap.items[cat] = fetch_category(league, cat)
+                    snap.items[cat] = fetch_category(game, league, cat)
                     snap.fetched[cat] = time.time()
                 snap.updated_at = time.time()
                 self.q.put(("data", (leagues, snap)))
             except Exception as e:  # noqa: BLE001 - surfaced in the status bar
-                self.q.put(("error", describe_error(e)))
+                self.q.put(("error", (game.code, describe_error(e))))
 
         threading.Thread(target=worker, daemon=True).start()
 
@@ -608,12 +651,12 @@ class App:
         if self.snapshot is None or category in self.loading_categories:
             return
         self.loading_categories.add(category)
-        league = self.snapshot.league
+        game, league = self.game, self.snapshot.league
 
         def worker():
             try:
-                items = fetch_category(league, category)
-                self.q.put(("category", (league, category, items)))
+                items = fetch_category(game, league, category)
+                self.q.put(("category", (game.code, league, category, items)))
             except Exception as e:  # noqa: BLE001
                 self.q.put(("category_error", (category, describe_error(e))))
 
@@ -630,8 +673,18 @@ class App:
             pass
         self.root.after(200, self._poll_queue)
 
+    def _fetch_was_stale(self, game: str) -> bool:
+        """A full refresh ended; if it was for the game switched away from, refresh the current one."""
+        self.fetching = False
+        if game == self.cfg.game:
+            return False
+        self._start_fetch()
+        return True
+
     def _on_data(self, payload):
         leagues, snap = payload
+        if self._fetch_was_stale(snap.game):
+            return
         if leagues:
             self.leagues = leagues
             self._refresh_league_box()
@@ -643,30 +696,31 @@ class App:
                     snap.fetched[cat] = self.snapshot.fetched.get(cat, 0.0)
         self.snapshot = snap
         present = [it for it in (snap.get(k) for k in self.cfg.selected) if it is not None]
-        self.history.record(snap.league, present, snap.updated_at)
+        self.history.record(snap.history_scope, present, snap.updated_at)
         self.status_var.set(time.strftime("%H:%M", time.localtime(snap.updated_at)))
-        self.fetching = False
         self._maybe_relayout(force=True)
         self._sync_settings_list()
         self._schedule_next()
 
     def _on_error(self, payload):
+        game, msg = payload
+        if self._fetch_was_stale(game):
+            return
         stale = ""
         if self.snapshot:
             stale = " (showing " + time.strftime("%H:%M", time.localtime(self.snapshot.updated_at)) + ")"
-        self.status_var.set(f"error: {payload}{stale}")
-        self.fetching = False
+        self.status_var.set(f"error: {msg}{stale}")
         self._render()
         self._schedule_next()
 
     def _on_category(self, payload):
-        league, cat, items = payload
+        game, league, cat, items = payload
         self.loading_categories.discard(cat)
-        if self.snapshot and self.snapshot.league == league:
+        if self.snapshot and (self.snapshot.game, self.snapshot.league) == (game, league):
             self.snapshot.items[cat] = items
             self.snapshot.fetched[cat] = time.time()
             newly = [items[k] for k in self.cfg.selected if k in items]
-            self.history.record(league, newly, self.snapshot.updated_at)
+            self.history.record(self.snapshot.history_scope, newly, self.snapshot.updated_at)
             self._maybe_relayout(force=True)
             self._sync_settings_list()
 
@@ -708,7 +762,12 @@ class App:
 
     # -- live searches: panel, popups ---------------------------------------------------
     def _live_searches(self) -> list[LiveSearch]:
-        return [LiveSearch.from_dict(d) for d in self.cfg.live_searches]
+        """The current game's searches; the other game's stay in the config but never connect."""
+        return [s for s in map(LiveSearch.from_dict, self.cfg.live_searches) if s.game == self.cfg.game]
+
+    def _active_live(self, skip: int = -1) -> int:
+        return sum(1 for i, d in enumerate(self.cfg.live_searches)
+                   if i != skip and d.get("game") == self.cfg.game and d.get("enabled", True))
 
     def _apply_live(self):
         searches = self._live_searches()
@@ -802,7 +861,7 @@ class App:
         close = tk.Label(row, text="\u2715", bg=bg, fg=FG_DIM, font=self._font(-3), cursor="hand2", padx=8)
         close.pack(side="right")
         close.bind("<Button-1>", lambda e, h=hit: self._dismiss_hit(h))
-        if hit.hideout_token and HIDEOUT_TRAVEL_URL:
+        if hit.hideout_token:
             btn = tk.Label(row, text="\u2302 Travel", bg=bg, fg=FG_ACCENT, font=self._font(-3, True),
                            cursor="hand2", padx=8)
             btn.pack(side="right")
@@ -861,8 +920,8 @@ class App:
             return
         self._flash_status("travelling…")
         search = next((s for s in self._live_searches() if s.key == hit.search_key), None)
-        threading.Thread(target=lambda: self.q.put(("live_flash", travel_to_hideout(hit.hideout_token, session_id,
-                                                                                    search))), daemon=True).start()
+        threading.Thread(target=lambda: self.q.put(("live_flash", travel_to_hideout(hit, session_id, search))),
+                         daemon=True).start()
 
     def _on_live_flash(self, payload):
         self._flash_status(str(payload), 5)
@@ -962,12 +1021,12 @@ class App:
 
         top = tk.Frame(win, bg=BG, padx=8, pady=8)
         top.pack(fill="x")
-        self.category_var = tk.StringVar(value=CATEGORY_LABEL[CURRENCY])
-        cat_box = ttk.Combobox(top, textvariable=self.category_var, state="readonly", width=24,
-                               values=[label for _, label in CATEGORIES] + [LIVE_SETTINGS_LABEL],
-                               font=self._font(-3))
-        cat_box.pack(side="left")
-        cat_box.bind("<<ComboboxSelected>>", lambda e: self._on_category_changed())
+        self.category_var = tk.StringVar()
+        self.cat_box = ttk.Combobox(top, textvariable=self.category_var, state="readonly", width=24,
+                                    font=self._font(-3))
+        self.cat_box.pack(side="left")
+        self.cat_box.bind("<<ComboboxSelected>>", lambda e: self._on_category_changed())
+        self._reset_settings_categories()
         self.search_var = tk.StringVar()
         self.search_entry = ttk.Entry(top, textvariable=self.search_var, style="Dark.TEntry", font=self._font(-3))
         self.search_entry.pack(side="left", fill="x", expand=True, padx=(8, 0))
@@ -1023,11 +1082,16 @@ class App:
         sp.bind("<Return>", lambda e: self._apply_options())
         return sp
 
+    def _reset_settings_categories(self):
+        """The category dropdown lists the current game's categories; starts on its currency."""
+        self.cat_box["values"] = [label for _, label in self.game.categories] + [LIVE_SETTINGS_LABEL]
+        self.category_var.set(self.game.category_label[CURRENCY])
+
     def _current_category(self) -> str:
         label = self.category_var.get()
         if label == LIVE_SETTINGS_LABEL:
             return LIVE_SETTINGS
-        for cat, lbl in CATEGORIES:
+        for cat, lbl in self.game.categories:
             if lbl == label:
                 return cat
         return CURRENCY
@@ -1093,10 +1157,11 @@ class App:
         query = self.search_var.get().strip().lower()
         selected = set(self.cfg.selected)
         items = list(snap.items[cat].values())
-        if cat in EXCHANGE_CATEGORIES:
+        exchange = cat in self.game.exchange_categories
+        if exchange:
             items.sort(key=lambda it: (it.key not in selected, it.group, it.name))
         else:
-            items.sort(key=lambda it: (it.key not in selected, -it.chaos))
+            items.sort(key=lambda it: (it.key not in selected, -it.price))
         if query:
             items = [it for it in items if query in it.name.lower() or query in it.sub.lower()
                      or query in it.group.lower()]
@@ -1107,7 +1172,7 @@ class App:
             if shown >= MAX_LIST_ROWS:
                 self._hint(f"…{len(items) - shown} more. Type to narrow the list.")
                 break
-            group = "Selected" if it.key in selected else (it.group if cat in EXCHANGE_CATEGORIES else "By price")
+            group = "Selected" if it.key in selected else (it.group if exchange else "By price")
             if group != cur_group:
                 cur_group = group
                 tk.Label(self.list_frame, text=group, bg=BG, fg=FG_ACCENT,
@@ -1118,8 +1183,8 @@ class App:
                 self.check_vars[it.key] = var
             else:
                 var.set(it.key in selected)
-            price_txt, _ = fmt_price(it.chaos, snap.divine_rate, it.key)
-            details = " · ".join(b for b in (it.group if cat not in EXCHANGE_CATEGORIES else "", it.sub) if b)
+            price_txt, _ = fmt_price(it.price, snap.divine_rate, it.key, self.game.unit)
+            details = " · ".join(b for b in (it.group if not exchange else "", it.sub) if b)
             text = f"{it.name}   ·   {price_txt}" + (f"   ({details})" if details else "")
             ttk.Checkbutton(self.list_frame, text=text, variable=var, style="Dark.TCheckbutton",
                             command=lambda k=it.key, v=var: self._toggle(k, v.get())).pack(anchor="w", padx=4)
@@ -1143,8 +1208,8 @@ class App:
             tk.Label(lf, text=text, bg=BG, fg=FG_ACCENT, font=self._font(-3, bold=True)).pack(anchor="w", pady=(8, 2))
 
         section("Session")
-        self._hint("POESESSID cookie from pathofexile.com (browser dev tools → Cookies). It stays in config.json "
-                   "on this machine only and is sent to pathofexile.com exclusively.")
+        self._hint("POESESSID cookie from pathofexile.com (browser dev tools → Cookies), the same for PoE 1 and "
+                   "PoE 2. It stays in config.json on this machine only and is sent to pathofexile.com exclusively.")
         row = tk.Frame(lf, bg=BG)
         row.pack(fill="x", padx=4)
         self.sess_var = tk.StringVar(value=self.cfg.poesessid)
@@ -1152,8 +1217,9 @@ class App:
         ent.pack(side="left", fill="x", expand=True)
         ttk.Button(row, text="Apply", style="Dark.TButton", command=self._apply_session).pack(side="left", padx=(6, 0))
 
-        section(f"Searches ({sum(1 for s in self.cfg.live_searches if s.get('enabled', True))}/{MAX_LIVE_SEARCHES} active)")
-        self._hint("Paste a trade search URL (with or without /live), give it a short name, Add.")
+        section(f"{self.game.label} searches ({self._active_live()}/{MAX_LIVE_SEARCHES} active)")
+        self._hint(f"Paste a {self.game.label} trade search URL (with or without /live), give it a short name, Add. "
+                   "Searches of the other game are kept and run when you switch to it.")
         add = tk.Frame(lf, bg=BG)
         add.pack(fill="x", padx=4)
         self.url_var = tk.StringVar()
@@ -1165,9 +1231,10 @@ class App:
         self.live_error_var = tk.StringVar()
         tk.Label(lf, textvariable=self.live_error_var, bg=BG, fg=FG_DOWN, font=self._font(-4)).pack(anchor="w", padx=4)
 
-        for i, d in enumerate(self.cfg.live_searches):
-            s = LiveSearch.from_dict(d)
-            r = tk.Frame(lf, bg=BG_ROW if i % 2 == 0 else BG)
+        rows = [(i, s) for i, s in enumerate(map(LiveSearch.from_dict, self.cfg.live_searches))
+                if s.game == self.cfg.game]
+        for n, (i, s) in enumerate(rows):
+            r = tk.Frame(lf, bg=BG_ROW if n % 2 == 0 else BG)
             r.pack(fill="x", padx=4, pady=1)
             var = tk.BooleanVar(value=s.enabled)
             ttk.Checkbutton(r, variable=var, style="Dark.TCheckbutton",
@@ -1182,7 +1249,7 @@ class App:
             rm = tk.Label(r, text="✕", bg=r["bg"], fg=FG_DIM, font=self._font(-2), cursor="hand2", padx=6)
             rm.pack(side="right")
             rm.bind("<Button-1>", lambda e, idx=i: self._remove_live(idx))
-        if not self.cfg.live_searches:
+        if not rows:
             self._hint("No live searches yet.")
 
         section("Alerts")
@@ -1205,14 +1272,18 @@ class App:
 
     def _add_live_search(self):
         search = LiveSearch.from_url(self.url_var.get(), self.label_var.get())
+        expected = self.game.search_page_path.format(league="<league>", search_id="<id>")
         if search is None:
-            self.live_error_var.set("Not a trade search URL (expected .../trade/search/<league>/<id>).")
+            self.live_error_var.set(f"Not a trade search URL (expected ...{expected}).")
             return
-        if any(d.get("id") == search.id and d.get("league") == search.league for d in self.cfg.live_searches):
+        if search.game != self.cfg.game:
+            self.live_error_var.set(f"That is a {GAMES[search.game].label} search; switch to "
+                                    f"{GAMES[search.game].label} to add it.")
+            return
+        if any(LiveSearch.from_dict(d).key == search.key for d in self.cfg.live_searches):
             self.live_error_var.set("This search is already in the list.")
             return
-        active = sum(1 for s in self.cfg.live_searches if s.get("enabled", True))
-        search.enabled = active < MAX_LIVE_SEARCHES
+        search.enabled = self._active_live() < MAX_LIVE_SEARCHES
         self.cfg.live_searches.append(search.to_dict())
         self.cfg.save()
         self.url_var.set("")
@@ -1224,8 +1295,7 @@ class App:
     def _toggle_live(self, idx: int, on: bool):
         if idx >= len(self.cfg.live_searches):
             return
-        active = sum(1 for i, s in enumerate(self.cfg.live_searches) if s.get("enabled", True) and i != idx)
-        if on and active >= MAX_LIVE_SEARCHES:
+        if on and self._active_live(skip=idx) >= MAX_LIVE_SEARCHES:
             self.live_error_var.set(f"At most {MAX_LIVE_SEARCHES} searches can be active.")
             self._sync_settings_list()
             return
