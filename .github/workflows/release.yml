@@ -77,7 +77,7 @@ jobs:
           # the app must have created its data files next to the exe
           ls build/main.dist | grep -E "poedeck.log|config.json" || { echo "::error::no data files next to exe"; exit 1; }
           cat build/main.dist/poedeck.log
-          rm -f build/main.dist/poedeck.log build/main.dist/config.json build/main.dist/history.json
+          rm -f build/main.dist/poedeck.log build/main.dist/config.json build/main.dist/history.json                 build/main.dist/descriptions-*.json
           rm -rf build/main.dist/icons
 
       - name: Package

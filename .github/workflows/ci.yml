@@ -24,12 +24,15 @@ jobs:
           s = trade.LiveSearch.from_url("https://www.pathofexile.com/trade/search/Standard/abc123/live", "t")
           assert s and s.league == "Standard" and s.id == "abc123"
           assert trade.LiveSearch.from_url("https://poe.ninja/") is None
-          assert fmt.fmt_price(400, 368, "UniqueArmour:x") == ("1.09 div", True)
+          s2 = trade.LiveSearch.from_url("https://www.pathofexile.com/trade2/search/poe2/Standard/xyz/live", "t")
+          assert s2 and s2.game == "poe2" and s2.league == "Standard" and s2.id == "xyz"
+          assert fmt.fmt_price(400, 368, "UniqueArmour:x", "c") == ("1.09 div", True)
+          assert fmt.fmt_price(30, 413, "Currency:chaos", "ex") == ("30.0 ex", False)
           assert fmt.fmt_change(None) == "—" and fmt.fmt_change(-2.34, True) == "~-2.3%"
           assert fmt.abbreviate("Gem Level, Blue Requirements") == "Gem Lvl, Blue Req"
           h = ninja.History("history-test.json")
-          it = ninja.Item(key="Currency:divine", category="Currency", name="Divine", sub="", group="",
-                          chaos=369.0, change_7d=None, icon_url="")
+          it = ninja.Item(game="poe1", key="Currency:divine", category="Currency", name="Divine", sub="", group="",
+                          price=369.0, change_7d=None, icon_url="")
           now = time.time()
           h.data = {"L": {"Currency:divine": [[now - 5 * 24 * 3600, 200.0]]}}
           h.record("L", [it], now)
