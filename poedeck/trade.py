@@ -104,6 +104,7 @@ class Listing:
     hideout_token: str   # NPC-market listings (no whisper): token for "Travel to Hideout"
     indexed: str
     fee: int = 0         # NPC-market listing fee reported by the API
+    details: list[list[tuple[str, str]]] = field(default_factory=list)  # item_details(): sections of (text, kind)
     received: float = field(default_factory=time.time)
 
 
@@ -340,6 +341,81 @@ def _online_text(account: dict) -> str:
     return "online"
 
 
+_MARKUP_RE = re.compile(r"\[([^\]|]*)\|([^\]]*)\]|\[([^\]]*)\]")
+# (item field, kind) in the order the game tooltip shows them
+_MOD_FIELDS = (("enchantMods", "enchant"), ("scourgeMods", "enchant"), ("implicitMods", "implicit"),
+               ("fracturedMods", "fractured"), ("explicitMods", "explicit"), ("craftedMods", "crafted"),
+               ("crucibleMods", "crafted"), ("veiledMods", "crafted"), ("utilityMods", "explicit"))
+
+
+def _plain(text: str) -> str:
+    """Drop the trade API's "[Tag|Shown text]" / "[Text]" markup."""
+    return _MARKUP_RE.sub(lambda m: m.group(2) if m.group(2) is not None else (m.group(3) or ""), str(text))
+
+
+def _property_text(prop: dict) -> str:
+    name = _plain(prop.get("name") or "")
+    values = [_plain(v[0]) for v in prop.get("values") or [] if isinstance(v, list) and v]
+    if prop.get("displayMode") == 3:  # name is a template: "Replaces one {0} Passive Skill"
+        for i, v in enumerate(values):
+            name = name.replace("{%d}" % i, v)
+        return name
+    if not values:
+        return name
+    return f"{name}: {', '.join(values)}" if name else ", ".join(values)
+
+
+def _sockets_text(sockets: list) -> str:
+    groups: dict[int, list[str]] = {}
+    for s in sockets:
+        if isinstance(s, dict):
+            groups.setdefault(int(s.get("group", 0)), []).append(str(s.get("sColour") or s.get("attr") or "?"))
+    return " ".join("-".join(g) for _, g in sorted(groups.items()))
+
+
+def _mod_text(mod) -> str:
+    """Mods are plain strings in the older API format and {"description", "mods": [{"tier"}]} in the newer one."""
+    if isinstance(mod, str):
+        return _plain(mod)
+    if not isinstance(mod, dict):
+        return ""
+    text = _plain(mod.get("description") or "")
+    tiers = [m.get("tier") for m in mod.get("mods") or [] if isinstance(m, dict) and m.get("tier")]
+    return f"{text}   ({'/'.join(tiers)})" if text and tiers else text
+
+
+def item_details(it: dict) -> list[list[tuple[str, str]]]:
+    """The item's stats as tooltip sections; each line is (text, kind) with kind one of
+    prop, enchant, implicit, fractured, explicit, crafted, flag."""
+    sections: list[list[tuple[str, str]]] = []
+    props = [(_property_text(p), "prop") for p in it.get("properties") or [] if isinstance(p, dict)]
+    sections.append([(t, k) for t, k in props if t])
+    misc = []
+    if it.get("ilvl"):
+        misc.append((f"Item Level: {it['ilvl']}", "prop"))
+    if it.get("sockets"):
+        misc.append((f"Sockets: {_sockets_text(it['sockets'])}", "prop"))
+    sections.append(misc)
+    for fld, kind in _MOD_FIELDS:
+        sections.append([(t, kind) for t in map(_mod_text, it.get(fld) or []) if t])
+    flags = [label for key, label in (("identified", None), ("corrupted", "Corrupted"), ("mirrored", "Mirrored"),
+                                      ("split", "Split"), ("duplicated", "Duplicated")) if label and it.get(key)]
+    if it.get("identified") is False:
+        flags.insert(0, "Unidentified")
+    sections.append([(f, "flag") for f in flags])
+    sections = [sec for sec in sections if sec]
+    if not any(k != "prop" for sec in sections for _, k in sec):
+        text = (it.get("extended") or {}).get("text")  # base64 of the in-game Ctrl+C text
+        if text:
+            try:
+                raw = base64.b64decode(text).decode("utf-8", "replace")
+                blocks = [b.strip().splitlines() for b in raw.split("--------")][1:]  # skip class/rarity/name
+                sections = [[(line, "prop") for line in b] for b in blocks if b]
+            except ValueError:
+                pass
+    return sections
+
+
 def parse_listing(entry: dict, search: LiveSearch) -> Listing:
     li = entry.get("listing") or {}
     it = entry.get("item") or {}
@@ -359,7 +435,7 @@ def parse_listing(entry: dict, search: LiveSearch) -> Listing:
         name=full_name or "item", price=price_text, seller=str(account.get("name", "")),
         online=_online_text(account), whisper=str(li.get("whisper") or ""),
         hideout_token=str(li.get("hideout_token") or ""), indexed=str(li.get("indexed") or ""),
-        fee=int(li.get("fee") or 0),
+        fee=int(li.get("fee") or 0), details=item_details(it),
     )
 
 

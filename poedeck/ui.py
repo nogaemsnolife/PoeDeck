@@ -35,6 +35,9 @@ FG_UP = "#5fbf7a"
 FG_DOWN = "#e06c6c"
 FG_DIVINE = "#8fc1ff"
 SCROLL = "#3a3f4b"
+FG_CRAFTED = "#b4b4ff"
+DETAIL_COLORS = {"prop": FG_DIM, "enchant": FG_CRAFTED, "implicit": FG, "fractured": FG_ACCENT,
+                 "explicit": FG_DIVINE, "crafted": FG_CRAFTED, "flag": FG_DOWN}
 
 log = logging.getLogger("poedeck.ui")
 
@@ -104,6 +107,9 @@ class App:
         self.live_seen: "collections.deque[str]" = collections.deque(maxlen=1000)  # listing ids already shown
         self.live_widgets: list[tk.Widget] = []
         self.popup: tk.Toplevel | None = None
+        self.tooltip: tk.Toplevel | None = None   # hover stats of a live hit
+        self.tooltip_hit = ""
+        self.tooltip_hide_job: str | None = None
         self.last_alert_at = 0.0
 
         root.title("PoeDeck")
@@ -182,8 +188,9 @@ class App:
         self.root.bind_all("<Control-KeyPress>", on_ctrl_key)
         self.root.bind_all("<Button-3>", on_right_click)
 
-    def _font(self, delta: int = 0, bold: bool = False):
-        return ("Segoe UI", self.cfg.font_size + delta, "bold" if bold else "normal")
+    def _font(self, delta: int = 0, bold: bool = False, underline: bool = False):
+        font = ("Segoe UI", self.cfg.font_size + delta, "bold" if bold else "normal")
+        return font + ("underline",) if underline else font
 
     # -- main window layout --------------------------------------------------------
     def _build(self):
@@ -551,6 +558,7 @@ class App:
             self._show_popup(fresh[-1], extra=len(fresh) - 1)
 
     def _render_live(self):
+        self._hide_tooltip()
         for w in self.live_widgets:
             w.destroy()
         self.live_widgets.clear()
@@ -597,9 +605,15 @@ class App:
             parts.append(("NPC", FG_DIVINE, -4))  # sold by the seller's NPC; their online state is irrelevant
         else:
             parts.append((hit.online, FG_UP if hit.online == "online" else FG_DIM, -4))
+        labels = []
         for text, fg, delta, *bold in parts:
-            tk.Label(row, text=text, bg=bg, fg=fg, font=self._font(delta, bool(bold)), anchor="w",
-                     padx=6).pack(side="left")
+            lbl = tk.Label(row, text=text, bg=bg, fg=fg, font=self._font(delta, bool(bold)), anchor="w", padx=6)
+            lbl.pack(side="left")
+            labels.append(lbl)
+        search = next((s for s in self._live_searches() if s.key == hit.search_key), None)
+        link = labels[1]  # the search name opens the search on the trade site
+        if search:
+            link.configure(fg=FG_ACCENT, font=self._font(-4, underline=True))
         close = tk.Label(row, text="\u2715", bg=bg, fg=FG_DIM, font=self._font(-3), cursor="hand2", padx=8)
         close.pack(side="right")
         close.bind("<Button-1>", lambda e, h=hit: self._dismiss_hit(h))
@@ -616,6 +630,13 @@ class App:
                     child.bind("<Button-1>", lambda e, h=hit: self._copy_whisper(h))
         else:
             row.configure(cursor="")
+        if search:
+            link.configure(cursor="hand2")
+            link.bind("<Button-1>", lambda e, url=search.page_url: webbrowser.open(url))
+        if hit.details:
+            for w in (row, *row.winfo_children()):
+                w.bind("<Enter>", lambda e, h=hit: self._hover_enter(h), add="+")
+                w.bind("<Leave>", lambda e: self._hover_leave(), add="+")
 
     def _dismiss_hit(self, hit: Listing):
         self.live_hits = [h for h in self.live_hits if h.listing_id != hit.listing_id]
@@ -661,6 +682,55 @@ class App:
     def _on_live_flash(self, payload):
         self._flash_status(str(payload), 5)
 
+    def _details_block(self, parent, hit: Listing, bg: str) -> tk.Frame:
+        """The listing's item stats, one label per line, sections separated by a thin rule."""
+        box = tk.Frame(parent, bg=bg)
+        for n, section in enumerate(hit.details):
+            if n:
+                tk.Frame(box, bg=SCROLL, height=1).pack(fill="x", pady=3)
+            for text, kind in section:
+                tk.Label(box, text=text, bg=bg, fg=DETAIL_COLORS.get(kind, FG), font=self._font(-3),
+                         anchor="w", justify="left", wraplength=520).pack(fill="x")
+        return box
+
+    def _hover_enter(self, hit: Listing):
+        if self.tooltip_hide_job:
+            self.root.after_cancel(self.tooltip_hide_job)
+            self.tooltip_hide_job = None
+        if self.tooltip and self.tooltip.winfo_exists() and self.tooltip_hit == hit.listing_id:
+            return
+        self._hide_tooltip()
+        win = tk.Toplevel(self.root)
+        win.overrideredirect(True)
+        win.attributes("-topmost", True)
+        win.configure(bg=SCROLL)
+        inner = tk.Frame(win, bg=BG_HEAD, padx=10, pady=6)
+        inner.pack(padx=1, pady=1)
+        tk.Label(inner, text=hit.name, bg=BG_HEAD, fg=FG, font=self._font(-2, bold=True), anchor="w").pack(fill="x")
+        self._details_block(inner, hit, BG_HEAD).pack(fill="x", pady=(4, 0))
+        win.update_idletasks()
+        px, py = self.root.winfo_pointerxy()
+        sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
+        w, h = win.winfo_reqwidth(), win.winfo_reqheight()
+        x = max(4, min(px + 16, sw - w - 4))
+        y = py + 18 if py + 18 + h <= sh - 40 else max(4, py - h - 12)  # above the pointer when it does not fit
+        win.geometry(f"+{x}+{y}")
+        self.tooltip, self.tooltip_hit = win, hit.listing_id
+
+    def _hover_leave(self):
+        # moving between labels of one row fires Leave then Enter; the delay keeps the tooltip from flickering
+        if self.tooltip_hide_job:
+            self.root.after_cancel(self.tooltip_hide_job)
+        self.tooltip_hide_job = self.root.after(80, self._hide_tooltip)
+
+    def _hide_tooltip(self):
+        if self.tooltip_hide_job:
+            self.root.after_cancel(self.tooltip_hide_job)
+            self.tooltip_hide_job = None
+        if self.tooltip and self.tooltip.winfo_exists():
+            self.tooltip.destroy()
+        self.tooltip, self.tooltip_hit = None, ""
+
     def _show_popup(self, hit: Listing, extra: int = 0):
         if self.popup and self.popup.winfo_exists():
             self.popup.destroy()
@@ -677,11 +747,16 @@ class App:
         seller = hit.seller if hit.hideout_token and not hit.whisper else f"{hit.seller} ({hit.online})"
         tk.Label(inner, text=f"{hit.price}   ·   {seller}", bg=BG_HEAD, fg=FG_DIM,
                  font=self._font(-3), anchor="w").pack(fill="x")
+        if hit.details and not extra:  # a burst of several hits shows only the summary
+            self._details_block(inner, hit, BG_HEAD).pack(fill="x", pady=(6, 2))
         hint = "click to copy whisper" if hit.whisper else ("NPC listing — use Travel in the Live panel"
                                                           if hit.hideout_token else "click to close")
         tk.Label(inner, text=hint, bg=BG_HEAD, fg=FG_DIM, font=self._font(-5), anchor="e").pack(fill="x")
-        for w in (win, inner, *inner.winfo_children()):
+        def bind_click(w):
             w.bind("<Button-1>", lambda e, h=hit: (hit.whisper and self._copy_whisper(h), win.destroy()))
+            for child in w.winfo_children():
+                bind_click(child)
+        bind_click(win)
         win.update_idletasks()
         sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
         w, h = win.winfo_reqwidth(), win.winfo_reqheight()
@@ -934,7 +1009,8 @@ class App:
                         command=self._apply_live_options).pack(side="left")
         ttk.Checkbutton(arow, text="Popup", variable=self.popup_var, style="Dark.TCheckbutton",
                         command=self._apply_live_options).pack(side="left", padx=(12, 0))
-        self._hint("Clicking a listing in the main window or the popup copies its whisper to the clipboard.")
+        self._hint("Clicking a listing in the main window or the popup copies its whisper to the clipboard; "
+                   "hover a listing to see its stats, click the search name to open the search.")
 
     def _apply_session(self):
         self.cfg.poesessid = self.sess_var.get().strip()
