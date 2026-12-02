@@ -16,12 +16,12 @@ from tkinter import font as tkfont
 from tkinter import ttk
 
 from .config import (AUTO_LEAGUE, CATEGORIES, CATEGORY_LABEL, CHANGE_LABEL, CHANGE_SECONDS, CHANGE_WINDOWS,
-                     APP_DIR, APP_ICON, CONFIG_PATH, CURRENCY, HISTORY_PATH, debug_paths, LIVE_HIT_TTL_S, LIVE_MAX_HITS,
-                     LIVE_POPUP_SECONDS, LOG_PATH, MAX_LIST_ROWS, MAX_LIVE_SEARCHES, Config)
+                     APP_DIR, APP_ICON, CONFIG_PATH, CURRENCY, EXCHANGE_CATEGORIES, HISTORY_PATH, debug_paths,
+                     LIVE_HIT_TTL_S, LIVE_MAX_HITS, LIVE_POPUP_SECONDS, LOG_PATH, MAX_LIST_ROWS, MAX_LIVE_SEARCHES, Config)
 from . import __version__
 from .format import abbreviate, fmt_change, fmt_num, fmt_price
-from .ninja import (History, Item, Snapshot, describe_error, download_icons, fetch_currency, fetch_leagues,
-                    fetch_uniques, pick_softcore_league)
+from .ninja import (History, Item, Snapshot, describe_error, download_icons, fetch_category, fetch_currency,
+                    fetch_leagues, pick_softcore_league)
 from .trade import HIDEOUT_TRAVEL_URL, Listing, LiveManager, LiveSearch, travel_to_hideout
 
 # Dark palette
@@ -402,7 +402,7 @@ class App:
                 snap.items[CURRENCY], snap.divine_rate = fetch_currency(league)
                 snap.fetched[CURRENCY] = time.time()
                 for cat in sorted(categories):
-                    snap.items[cat] = fetch_uniques(league, cat)
+                    snap.items[cat] = fetch_category(league, cat)
                     snap.fetched[cat] = time.time()
                 snap.updated_at = time.time()
                 self.q.put(("data", (leagues, snap)))
@@ -420,7 +420,7 @@ class App:
 
         def worker():
             try:
-                items = fetch_uniques(league, category)
+                items = fetch_category(league, category)
                 self.q.put(("category", (league, category, items)))
             except Exception as e:  # noqa: BLE001
                 self.q.put(("category_error", (category, describe_error(e))))
@@ -833,7 +833,7 @@ class App:
         query = self.search_var.get().strip().lower()
         selected = set(self.cfg.selected)
         items = list(snap.items[cat].values())
-        if cat == CURRENCY:
+        if cat in EXCHANGE_CATEGORIES:
             items.sort(key=lambda it: (it.key not in selected, it.group, it.name))
         else:
             items.sort(key=lambda it: (it.key not in selected, -it.chaos))
@@ -847,7 +847,7 @@ class App:
             if shown >= MAX_LIST_ROWS:
                 self._hint(f"…{len(items) - shown} more. Type to narrow the list.")
                 break
-            group = "Selected" if it.key in selected else (it.group if cat == CURRENCY else "By price")
+            group = "Selected" if it.key in selected else (it.group if cat in EXCHANGE_CATEGORIES else "By price")
             if group != cur_group:
                 cur_group = group
                 tk.Label(self.list_frame, text=group, bg=BG, fg=FG_ACCENT,
@@ -859,7 +859,7 @@ class App:
             else:
                 var.set(it.key in selected)
             price_txt, _ = fmt_price(it.chaos, snap.divine_rate, it.key)
-            details = " · ".join(b for b in (it.group if cat != CURRENCY else "", it.sub) if b)
+            details = " · ".join(b for b in (it.group if cat not in EXCHANGE_CATEGORIES else "", it.sub) if b)
             text = f"{it.name}   ·   {price_txt}" + (f"   ({details})" if details else "")
             ttk.Checkbutton(self.list_frame, text=text, variable=var, style="Dark.TCheckbutton",
                             command=lambda k=it.key, v=var: self._toggle(k, v.get())).pack(anchor="w", padx=4)

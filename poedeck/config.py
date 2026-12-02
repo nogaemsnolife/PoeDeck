@@ -108,6 +108,8 @@ CURRENCY = "Currency"
 # (poe.ninja API type, human label). Order is used in the settings category dropdown.
 CATEGORIES: list[tuple[str, str]] = [
     (CURRENCY, "Currency"),
+    ("Tattoo", "Tattoos"),
+    ("Runegraft", "Runegrafts"),
     ("UniqueWeapon", "Unique Weapons"),
     ("UniqueArmour", "Unique Armours"),
     ("UniqueAccessory", "Unique Accessories"),
@@ -118,6 +120,8 @@ CATEGORIES: list[tuple[str, str]] = [
     ("UniqueTincture", "Unique Tinctures"),
 ]
 CATEGORY_LABEL = dict(CATEGORIES)
+# categories poe.ninja serves from the currency exchange endpoint (the rest come from stash item overviews)
+EXCHANGE_CATEGORIES = frozenset({CURRENCY, "Tattoo", "Runegraft"})
 
 DEFAULT_SELECTED = [
     f"{CURRENCY}:divine", f"{CURRENCY}:exalted", f"{CURRENCY}:mirror", f"{CURRENCY}:ancient-orb",

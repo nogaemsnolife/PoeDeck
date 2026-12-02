@@ -1,4 +1,4 @@
-"""poe.ninja data layer: leagues, currency and unique prices, icons, local price history."""
+"""poe.ninja data layer: leagues, exchange (currency, tattoos, runegrafts) and unique prices, icons, local price history."""
 from __future__ import annotations
 
 import json
@@ -8,11 +8,11 @@ import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
 
-from .config import CURRENCY, HISTORY_KEEP_S, HISTORY_MIN_GAP_S, HTTP_TIMEOUT, ICON_DIR, USER_AGENT
+from .config import CURRENCY, EXCHANGE_CATEGORIES, HISTORY_KEEP_S, HISTORY_MIN_GAP_S, HTTP_TIMEOUT, ICON_DIR, USER_AGENT
 
 API_BASE = "https://poe.ninja/poe1/api/economy"
 LEAGUES_URL = f"{API_BASE}/leagues"
-CURRENCY_URL = f"{API_BASE}/exchange/current/overview?league={{league}}&type=Currency"
+EXCHANGE_URL = f"{API_BASE}/exchange/current/overview?league={{league}}&type={{type}}"
 ITEM_URL = f"{API_BASE}/stash/current/item/overview?league={{league}}&type={{type}}"
 IMAGE_HOST = "https://web.poecdn.com"  # currency image paths in the API are relative to this host
 
@@ -23,7 +23,7 @@ class Item:
     category: str
     name: str
     sub: str            # secondary text: variant / link count
-    group: str          # currency: API category; uniques: base type
+    group: str          # exchange categories: API category; uniques: base type
     chaos: float
     change_7d: float | None
     icon_url: str
@@ -129,8 +129,9 @@ def pick_softcore_league(leagues: list[str]) -> str:
     return "Standard"
 
 
-def fetch_currency(league: str) -> tuple[dict[str, Item], float | None]:
-    data = http_get_json(CURRENCY_URL.format(league=urllib.parse.quote(league)))
+def fetch_exchange(league: str, category: str) -> tuple[dict[str, Item], float | None]:
+    """Items of an exchange category (Currency, Tattoo, Runegraft) and the divine rate the response carries."""
+    data = http_get_json(EXCHANGE_URL.format(league=urllib.parse.quote(league), type=category))
     meta = {it["id"]: it for it in data.get("items", [])}
     core = data.get("core", {})
     rate = core.get("rates", {}).get("divine")
@@ -144,16 +145,28 @@ def fetch_currency(league: str) -> tuple[dict[str, Item], float | None]:
         m = meta.get(cid, {})
         change = (raw.get("sparkline") or {}).get("totalChange")
         image = m.get("image", "")
-        key = f"{CURRENCY}:{cid}"
+        key = f"{category}:{cid}"
         items[key] = Item(
-            key=key, category=CURRENCY, name=m.get("name", cid), sub="", group=m.get("category", "Other"),
+            key=key, category=category, name=m.get("name", cid), sub="", group=m.get("category", "Other"),
             chaos=float(raw.get("primaryValue") or 0.0),
             change_7d=float(change) if change is not None else None,
             icon_url=(image if image.startswith("http") else IMAGE_HOST + image) if image else "",
         )
+    return items, divine_rate
+
+
+def fetch_currency(league: str) -> tuple[dict[str, Item], float | None]:
+    items, divine_rate = fetch_exchange(league, CURRENCY)
     if divine_rate is None and f"{CURRENCY}:divine" in items:
         divine_rate = items[f"{CURRENCY}:divine"].chaos
     return items, divine_rate
+
+
+def fetch_category(league: str, category: str) -> dict[str, Item]:
+    """Any non-currency category, from whichever endpoint poe.ninja serves it on."""
+    if category in EXCHANGE_CATEGORIES:
+        return fetch_exchange(league, category)[0]
+    return fetch_uniques(league, category)
 
 
 def fetch_uniques(league: str, category: str) -> dict[str, Item]:
