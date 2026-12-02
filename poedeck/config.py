@@ -121,7 +121,7 @@ CATEGORIES: list[tuple[str, str]] = [
 ]
 CATEGORY_LABEL = dict(CATEGORIES)
 # categories poe.ninja serves from the currency exchange endpoint (the rest come from stash item overviews)
-EXCHANGE_CATEGORIES = frozenset({CURRENCY, "Tattoo", "Runegraft"})
+EXCHANGE_CATEGORIES = frozenset({CURRENCY, "Tattoo", "Runegraft", "Fragment"})
 
 DEFAULT_SELECTED = [
     f"{CURRENCY}:divine", f"{CURRENCY}:exalted", f"{CURRENCY}:mirror", f"{CURRENCY}:ancient-orb",
@@ -158,6 +158,7 @@ class Config:
     always_on_top: bool = False
     show_icons: bool = True
     change_window: str = "24h"   # one of CHANGE_WINDOWS codes
+    page: str = "prices"         # main window page: one of the PAGES codes in ui.py
     # official trade site live search
     poesessid: str = ""          # session cookie, provided by the user, stored only in this file
     live_searches: list[dict] = field(default_factory=list)  # {"league", "id", "label", "enabled"}

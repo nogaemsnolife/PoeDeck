@@ -18,7 +18,7 @@ from tkinter import ttk
 from .config import (AUTO_LEAGUE, CATEGORIES, CATEGORY_LABEL, CHANGE_LABEL, CHANGE_SECONDS, CHANGE_WINDOWS,
                      APP_DIR, APP_ICON, CONFIG_PATH, CURRENCY, EXCHANGE_CATEGORIES, HISTORY_PATH, debug_paths,
                      LIVE_HIT_TTL_S, LIVE_MAX_HITS, LIVE_POPUP_SECONDS, LOG_PATH, MAX_LIST_ROWS, MAX_LIVE_SEARCHES, Config)
-from . import __version__
+from . import __version__, farm
 from .format import abbreviate, fmt_change, fmt_num, fmt_price
 from .ninja import (History, Item, Snapshot, describe_error, download_icons, fetch_category, fetch_currency,
                     fetch_leagues, pick_softcore_league)
@@ -42,6 +42,8 @@ DETAIL_COLORS = {"prop": FG_DIM, "enchant": FG_CRAFTED, "implicit": FG, "fractur
 log = logging.getLogger("poedeck.ui")
 
 LIVE_SETTINGS = "__live__"   # pseudo-category in the settings dropdown
+PAGES = [("prices", "Prices"), ("nm", "NM boss rush"), ("maven", "Maven invitations")]  # (code, tab label)
+FARM_PAGE_ITEMS = {"nm": farm.nm_items, "maven": farm.maven_items}  # farm pages: items they show
 LIVE_SETTINGS_LABEL = "Live searches (trade site)"
 
 EDITABLE_CLASSES = ("Entry", "TEntry", "Spinbox", "TSpinbox")
@@ -79,6 +81,35 @@ def play_alert() -> None:
         pass
 
 
+def _chaos(value: float) -> str:
+    """Farm pages price in chaos only, so costs and drops compare at a glance."""
+    return f"{fmt_num(value)} c"
+
+
+def _signed_chaos(value: float) -> str:
+    return ("+" if value >= 0 else "−") + _chaos(abs(value))
+
+
+class _Grid:
+    """A farm page's table: labels and icons placed on the current row `r` of one frame."""
+
+    def __init__(self, app: "App", parent: tk.Widget):
+        self.app = app
+        self.frame = tk.Frame(parent, bg=BG)
+        self.r = 0
+
+    def label(self, text, col, fg=FG, delta=0, bold=False, bg=BG, anchor="w", **grid) -> tk.Label:
+        lbl = tk.Label(self.frame, text=text, bg=bg, fg=fg, font=self.app._font(delta, bold), anchor=anchor, padx=6)
+        lbl.grid(row=self.r, column=col, sticky="nsew", **grid)
+        return lbl
+
+    def icon(self, item: Item | None, bg: str):
+        if self.app.cfg.show_icons and item is not None:
+            px = self.app._icon_px()
+            tk.Label(self.frame, image=self.app._icon(item), bg=bg, width=px, height=px, padx=4).grid(
+                row=self.r, column=0, sticky="nsew")
+
+
 class App:
     AUTO_LABEL = "Auto (current SC)"
 
@@ -100,6 +131,7 @@ class App:
         self.icons: dict[tuple[str, int], tk.PhotoImage] = {}
         self.cols = 1
         self.resize_job: str | None = None
+        self.maven_open: set[str] = set()   # Maven page rows expanded to their breakdown
         # live search state
         self.live = LiveManager(self.q)
         self.live_status: dict[str, str] = {}
@@ -203,6 +235,19 @@ class App:
         self.league_box.pack(side="left")
         self.league_box.bind("<<ComboboxSelected>>", self.on_league_changed)
 
+        if self.cfg.page not in dict(PAGES):
+            self.cfg.page = PAGES[0][0]
+        # page tabs: a strip of their own under the header, which is already full at the default width
+        tabs = tk.Frame(self.root, bg=BG_HEAD, padx=8)
+        tabs.pack(fill="x")
+        self.tab_labels: dict[str, tk.Label] = {}
+        for code, label in PAGES:
+            tab = tk.Label(tabs, text=label, bg=BG_HEAD, font=self._font(-3), cursor="hand2", padx=6, pady=2)
+            tab.pack(side="left")
+            tab.bind("<Button-1>", lambda e, c=code: self._switch_page(c))
+            self.tab_labels[code] = tab
+        self._style_tabs()
+
         self._icon_button(head, "⚙", self.open_settings).pack(side="right", padx=(4, 0))
         self._icon_button(head, "↻", self.refresh_now).pack(side="right")
 
@@ -216,6 +261,27 @@ class App:
         self.body = tk.Frame(self.root, bg=BG, padx=8, pady=6)
         self.body.pack(fill="both", expand=True)
         self.body.bind("<Configure>", self._on_body_resize)
+
+    def _style_tabs(self):
+        for code, tab in self.tab_labels.items():
+            on = code == self.cfg.page
+            tab.configure(fg=FG_ACCENT if on else FG_DIM, font=self._font(-3, bold=on, underline=on))
+
+    def _switch_page(self, code: str):
+        if code == self.cfg.page:
+            return
+        self.cfg.page = code
+        self.cfg.save()
+        self._style_tabs()
+        if self.snapshot:
+            for cat in self._page_categories():
+                if cat not in self.snapshot.items:
+                    self._load_category(cat)
+        self._maybe_relayout(force=True)
+
+    def _page_categories(self) -> tuple[str, ...]:
+        """Extra categories the current page needs on top of the selected items."""
+        return farm.CATEGORIES if self.cfg.page in FARM_PAGE_ITEMS else ()
 
     def _icon_button(self, parent, text, cmd):
         b = tk.Label(parent, text=text, bg=BG_HEAD, fg=FG_DIM, font=self._font(0), cursor="hand2", padx=4)
@@ -259,8 +325,9 @@ class App:
         """Download icons for selected items that are not cached yet (background thread)."""
         if not self.cfg.show_icons or self.icon_job_running or self.snapshot is None:
             return
-        need = [it for it in (self.snapshot.get(k) for k in self.cfg.selected)
-                if it is not None and it.icon_url and not os.path.exists(it.icon_file)]
+        page_items = FARM_PAGE_ITEMS.get(self.cfg.page)
+        shown = page_items(self.snapshot) if page_items else [self.snapshot.get(k) for k in self.cfg.selected]
+        need = [it for it in shown if it is not None and it.icon_url and not os.path.exists(it.icon_file)]
         if not need:
             return
         self.icon_job_running = True
@@ -289,7 +356,7 @@ class App:
 
     def _maybe_relayout(self, force: bool = False):
         self.resize_job = None
-        if self.snapshot is None:
+        if self.snapshot is None or self.cfg.page != "prices":
             if force:
                 self._render()
             return
@@ -309,6 +376,13 @@ class App:
             self.body.grid_columnconfigure(i, weight=0, uniform="")
         snap = self.snapshot
         if snap is None:
+            return
+        if self.cfg.page in FARM_PAGE_ITEMS:
+            if self.cfg.page == "nm":
+                self._render_nm(snap)
+            else:
+                self._render_maven(snap)
+            self._ensure_icons()
             return
 
         present = [it for it in (snap.get(k) for k in self.cfg.selected) if it is not None]
@@ -378,6 +452,117 @@ class App:
         change.grid(row=r, column=3, sticky="nsew")
         self.row_widgets.extend((price, change))
 
+    # -- farm pages ----------------------------------------------------------------------------
+    def _farm_loading(self) -> bool:
+        return self.fetching or any(c in self.loading_categories for c in farm.CATEGORIES)
+
+    def _farm_page(self, snap: Snapshot) -> _Grid | None:
+        """A farm page's grid under the divine rate line; None while none of its prices are in."""
+        g = _Grid(self, self.body)
+        g.frame.grid(row=0, column=0, sticky="new")
+        g.frame.grid_columnconfigure(1, weight=1)
+        self.body.grid_columnconfigure(0, weight=1)
+        self.row_widgets.append(g.frame)
+        if snap.divine_rate:
+            g.label(f"1 Divine = {fmt_num(snap.divine_rate)} c", 0, FG_DIVINE, -2, True, columnspan=5, pady=(0, 6))
+            g.r += 1
+        if not any(c in snap.items for c in farm.CATEGORIES):
+            g.label("loading…" if self._farm_loading() else "no data", 0, FG_DIM, -4, columnspan=5)
+            return None
+        return g
+
+    def _render_nm(self, snap: Snapshot):
+        g = self._farm_page(snap)
+        if g is None:
+            return
+        nm_map = farm.nightmare_map(snap)
+        g.icon(nm_map, BG_ROW)
+        g.label(farm.NM_MAP_NAME, 1, bg=BG_ROW, bold=True)
+        map_chaos = nm_map.chaos if nm_map else None
+        if map_chaos is not None:
+            g.label(_chaos(map_chaos), 2, FG_ACCENT, bold=True, bg=BG_ROW, anchor="e")
+        else:
+            g.label("loading…" if self._farm_loading() else "no data", 2, FG_DIM, -4, bg=BG_ROW, anchor="e")
+        g.label("", 3, bg=BG_ROW)
+        g.r += 1
+
+        frags = farm.items_by_name(snap, farm.FRAGMENT_CATEGORY)
+        for area, fragments in farm.NM_AREAS:
+            known = [frags[f].chaos for f, _ in fragments if f in frags]
+            head = tk.Frame(g.frame, bg=BG)
+            head.grid(row=g.r, column=1, sticky="nsew", pady=(10, 2))
+            tk.Label(head, text=area, bg=BG, fg=FG_ACCENT, font=self._font(-2, True)).pack(side="left", padx=(6, 0))
+            tk.Label(head, text=", ".join(boss for _, boss in fragments), bg=BG, fg=FG_DIM, font=self._font(-4),
+                     anchor="sw").pack(side="left", fill="y", padx=(8, 0))
+            if known:
+                value = farm.area_value(known)
+                g.label(f"≈ {_chaos(value)}", 2, FG_ACCENT, -2, True, anchor="e", pady=(10, 2))
+                if map_chaos is not None:
+                    diff = value - map_chaos
+                    g.label(_signed_chaos(diff), 3, FG_UP if diff >= 0 else FG_DOWN, -3, anchor="e", pady=(10, 2))
+            g.r += 1
+            for n, (name, _boss) in enumerate(fragments):
+                bg = BG_ROW if n % 2 == 0 else BG
+                item = frags.get(name)
+                g.icon(item, bg)
+                g.label(name, 1, delta=-1, bg=bg)
+                if item is not None:
+                    g.label(_chaos(item.chaos), 2, FG_ACCENT, -1, bg=bg, anchor="e")
+                else:
+                    g.label("no data", 2, FG_DIM, -4, bg=bg, anchor="e")
+                g.label("", 3, bg=bg)
+                g.r += 1
+
+        lo, hi = farm.NM_FRAGMENTS_MIN, farm.NM_FRAGMENTS_MAX
+        g.label(f"≈ = expected fragment value per map: {lo}–{hi} fragments (avg {farm.nm_fragments_avg():g}), "
+                "each count and each of the area's fragments equally likely; the right column compares it with "
+                "the map price.",
+                0, FG_DIM, -5, columnspan=4, pady=(10, 0)).configure(wraplength=420, justify="left")
+
+    def _render_maven(self, snap: Snapshot):
+        g = self._farm_page(snap)
+        if g is None:
+            return
+        for col, text in ((1, "Invitation"), (2, "Cost"), (3, "Return"), (4, "Profit")):
+            g.label(text, col, FG_DIM, -4, anchor="w" if col == 1 else "e")
+        g.r += 1
+        for n, run in enumerate(farm.MAVEN_RUNS):
+            bg = BG_ROW if n % 2 == 0 else BG
+            cost, gain = farm.stakes_value(snap, run.costs), farm.stakes_value(snap, run.gains)
+            is_open = run.label in self.maven_open
+            arrow = "▾" if is_open else "▸"
+            cells = [g.label("", 0, bg=bg), g.label(f"{arrow} {run.label}", 1, bold=True, bg=bg)]
+            for col, value in ((2, cost), (3, gain)):
+                cells.append(g.label(_chaos(value), col, FG_ACCENT, bg=bg, anchor="e") if value is not None
+                             else g.label("no data", col, FG_DIM, -4, bg=bg, anchor="e"))
+            if cost is not None and gain is not None:
+                profit = gain - cost
+                cells.append(g.label(_signed_chaos(profit), 4, FG_UP if profit >= 0 else FG_DOWN, bold=True, bg=bg,
+                                     anchor="e"))
+            else:
+                cells.append(g.label("", 4, bg=bg))
+            for cell in cells:
+                cell.configure(cursor="hand2")
+                cell.bind("<Button-1>", lambda e, label=run.label: self._toggle_maven_row(label))
+            g.r += 1
+            if is_open:  # each item's share of the profit, so the breakdown sums to it
+                for stake, sign in [(s, -1) for s in run.costs] + [(s, 1) for s in run.gains]:
+                    item = farm.stake_item(snap, stake)
+                    g.icon(item, BG)
+                    g.label(f"{stake.count:g}× {stake.name}", 1, FG_DIM, -3, columnspan=3)
+                    g.label(_signed_chaos(sign * item.chaos * stake.count) if item else "no data", 4, FG_DIM, -3,
+                            anchor="e")
+                    g.r += 1
+
+        g.label(f"Cost: the {farm.GUARDIANS_PER_INVITATION} guardian maps (Igon: one Memory). Return: each guardian's "
+                f"fragment plus {farm.INVITATION_EXTRA_FRAGMENTS} of a random guardian from the invitation (Igon: the "
+                "Echo only). Click a row for the breakdown.",
+                0, FG_DIM, -5, columnspan=5, pady=(10, 0)).configure(wraplength=420, justify="left")
+
+    def _toggle_maven_row(self, label: str):
+        self.maven_open ^= {label}
+        self._render()
+
     def _change(self, snap: Snapshot, item: Item) -> tuple[float | None, bool]:
         window_s = CHANGE_SECONDS.get(self.cfg.change_window)
         if window_s is None:
@@ -397,7 +582,7 @@ class App:
         need_leagues = initial or not self.leagues
         cfg_league = self.cfg.league
         known_leagues = list(self.leagues)
-        categories = self._selected_categories() - {CURRENCY}
+        categories = (self._selected_categories() | set(self._page_categories())) - {CURRENCY}
 
         def worker():
             try:
