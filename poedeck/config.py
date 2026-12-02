@@ -98,6 +98,7 @@ CONFIG_PATH = os.path.join(APP_DIR, "config.json")
 ICON_DIR = os.path.join(APP_DIR, "icons")
 HISTORY_PATH = os.path.join(APP_DIR, "history.json")
 LOG_PATH = os.path.join(APP_DIR, "poedeck.log")
+DESCRIPTIONS_PATH = os.path.join(APP_DIR, "descriptions-{game}.json")
 APP_ICON = resource_path("assets", "poedeck.ico")
 
 USER_AGENT = f"PoeDeck/{__version__} (github.com/nogaemsnolife/PoeDeck)"
@@ -117,6 +118,7 @@ CHANGE_LABEL = {code: label for code, label, _ in CHANGE_WINDOWS}
 CHANGE_SECONDS = {code: secs for code, _, secs in CHANGE_WINDOWS}
 HISTORY_KEEP_S = 3 * 24 * 3600   # retention of local price points
 HISTORY_MIN_GAP_S = 4 * 60       # do not store points closer than this (manual refreshes)
+DESCRIPTIONS_MAX_AGE_S = 3 * 24 * 3600  # refetch item descriptions after this; game data changes with patches
 
 MAX_LIST_ROWS = 200      # settings list cap; uniques categories have ~900 entries
 MAX_LIVE_SEARCHES = 5    # simultaneous trade live searches (GGG limits these per account)
@@ -129,18 +131,21 @@ LIVE_POPUP_SECONDS = 8
 class Config:
     game: str = POE1.code        # the only game whose prices and live searches are fetched
     leagues: dict[str, str] = field(default_factory=dict)            # game -> league name or AUTO_LEAGUE
-    selections: dict[str, list[str]] = field(default_factory=dict)   # game -> ["<Category>:<id>"]
+    selections: dict[str, list[str]] = field(default_factory=dict)   # game -> ["<Category>:<id>"], screen order
+    notes: dict[str, dict[str, dict]] = field(default_factory=dict)  # game -> item key -> notes.ItemNote dict
+    collapsed: dict[str, list[str]] = field(default_factory=dict)    # game -> prices page groups shown folded
     interval_min: int = 10
     font_size: int = 14
     geometry: str = "460x360+100+100"
     always_on_top: bool = False
     show_icons: bool = True
     change_window: str = "24h"   # one of CHANGE_WINDOWS codes
+    list_sort: str = "price"     # settings item list: "price" (most expensive first) or "name"
     page: str = "prices"         # main window page: one of the PAGES codes in ui.py
     # official trade site live search
     poesessid: str = ""          # session cookie, provided by the user, stored only in this file
     live_searches: list[dict] = field(default_factory=list)  # {"game", "league", "id", "label", "enabled"}
-    live_sound: bool = True
+    alert_sound: bool = True     # live search hits and price alerts
     live_popup: bool = True
 
     @property
@@ -156,6 +161,16 @@ class Config:
         """The current game's selection; the list is shared, so changes to it persist."""
         return self.selections.setdefault(self.game, list(GAMES[self.game].default_selected))
 
+    @property
+    def collapsed_groups(self) -> list[str]:
+        """The current game's folded categories; the list is shared, so changes to it persist."""
+        return self.collapsed.setdefault(self.game, [])
+
+    @property
+    def item_notes(self) -> dict[str, dict]:
+        """The current game's notes; the dict is shared, so changes to it persist."""
+        return self.notes.setdefault(self.game, {})
+
     @classmethod
     def load(cls) -> "Config":
         cfg = cls()
@@ -169,6 +184,8 @@ class Config:
                 # v0.1 stored bare currency ids
                 data.setdefault("selections", {POE1.code: [k if ":" in k else f"{CURRENCY}:{k}"
                                                            for k in data["selected"]]})
+            if "live_sound" in data:  # renamed once the sound also served price alerts
+                data.setdefault("alert_sound", data["live_sound"])
             for k, v in data.items():
                 if k in cls.__dataclass_fields__:
                     setattr(cfg, k, v)
@@ -179,6 +196,8 @@ class Config:
         cfg.interval_min = max(1, int(cfg.interval_min))
         if cfg.change_window not in CHANGE_SECONDS:
             cfg.change_window = "24h"
+        if cfg.list_sort not in ("price", "name"):
+            cfg.list_sort = "price"
         cfg.live_searches = [s for s in cfg.live_searches if isinstance(s, dict) and s.get("id") and s.get("league")]
         for s in cfg.live_searches:
             s.setdefault("game", POE1.code)

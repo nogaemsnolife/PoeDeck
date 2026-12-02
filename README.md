@@ -44,15 +44,27 @@ pythonw main.py
 - PoE 1: pick any currency, tattoo, runegraft or unique item (weapons, armours, accessories, flasks,
   jewels, maps, relics, tinctures) from the settings window with search. Unique variants and 5L/6L
   are separate entries. PoE 2: currency exchange categories (currency, fragments, runes, essences,
-  soul cores, idols, abyss, breach, delirium, ritual, expedition, verisium, gems); poe.ninja has no
-  PoE 2 unique prices.
+  soul cores, idols, abyss, breach, delirium, ritual, expedition, verisium, gems) and uniques
+  (weapons, armours, accessories, flasks, charms, jewels, relics, tablets).
 - Prices in chaos (PoE 1) or exalted (PoE 2), or in divines above half a divine.
 - PoE 1 farm pages: NM boss rush and Maven invitations compare what a run costs with what it drops.
 - Price change column with a selectable window: 24h (default), 6h, 1h from a local price history
   the app records on every refresh, or poe.ninja's own 7d figure. A `~` marks a change measured
   against a point whose age differs noticeably from the window (e.g. right after a restart).
+- `edit` in the header: drag rows by `⠿` to reorder within their group, `✕` to remove, `✎` for a personal note (shown
+  when hovering the row, marked `ⓘ`) and price alerts below / above a price, in the base currency
+  or in divines (`1.5 div`). A row whose alert holds is tinted, and the alert sound plays once when
+  it starts to hold. Notes are kept per game.
+- Hovering a row shows what the item does ("Desecrates a Rare Amulet, Ring or Belt"), taken from the
+  game data exported by [RePoE](https://repoe-fork.github.io) and cached for 3 days. Items whose
+  effect is a set of modifiers (tattoos, runegrafts, lineage gems, many runes) have no such text.
+  Uniques show their base type and required level.
+- The settings item list sorts by price (most expensive first) or by name (`price` / `A–Z`).
 - Item icons, cached in `icons/` after the first download.
-- Layout switches to 2-3 columns when the window is wide enough.
+- Items are grouped by their settings category (headings appear once there are two or more groups)
+  and fill each group's rows left to right. Clicking a heading folds the group; folded groups share
+  one line and show `⚠` while one of their price alerts holds; the layout switches to 2-3 columns when the window is
+  wide enough.
 - Configurable refresh interval, font size, always-on-top. Window size and position are remembered.
 - Hotkeys: `F5` refresh, `Ctrl+,` settings.
 - Trade site live searches (up to 5 per game): paste a search URL, and new listings appear in a panel at the
@@ -71,12 +83,15 @@ pythonw main.py
 | `poedeck/games.py` | what differs between PoE 1 and 2: poe.ninja endpoints and categories, units, trade paths |
 | `poedeck/ninja.py` | poe.ninja data layer and local price history |
 | `poedeck/farm.py` | PoE 1 farm pages: NM boss rush, Maven invitations |
+| `poedeck/notes.py` | personal notes and price alert thresholds of main screen items |
+| `poedeck/descriptions.py` | item descriptions from RePoE's game data, cached per game |
 | `poedeck/trade.py` | trade site live search: WebSocket client, listing fetch, rate limiting |
 | `poedeck/config.py`, `poedeck/format.py` | settings and constants, text formatting |
 | `assets/poedeck.ico` | application icon |
 | `.github/workflows/` | CI on every push; a `v*` tag builds the exe with Nuitka and publishes a release |
 | `config.json` | created on first run; game, per-game league and selected items, options, live searches, POESESSID |
 | `icons/` | cached item icons |
+| `descriptions-poe1.json`, `descriptions-poe2.json` | cached item descriptions |
 | `history.json` | local price history for the 1h/6h/24h change windows (3 days retention) |
 | `poedeck.log` | runtime log (live search messages, fetch results, errors); no cookie or seller names |
 

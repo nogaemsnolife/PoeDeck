@@ -15,6 +15,8 @@ ABBREVIATIONS = {
     "Suppressed": "Supp", "Suppress": "Supp", "Cooldown": "CD", "Movement": "Move", "Notables": "Not.",
 }
 SUB_MAX_CHARS = 22
+# game text markup, used by the trade API and the game data: "[Tag|Shown text]" or "[Text]"
+_MARKUP_RE = re.compile(r"\[([^\]|]*)\|([^\]]*)\]|\[([^\]]*)\]")
 
 
 def fmt_num(v: float) -> str:
@@ -44,6 +46,11 @@ def fmt_price(price: float, divine_rate: float | None, key: str, unit: str) -> t
     if key != f"{CURRENCY}:divine" and divine_rate and price >= divine_rate * 0.5:
         return f"{fmt_num(price / divine_rate)} div", True
     return f"{fmt_num(price)} {unit}", False
+
+
+def plain_text(text: str) -> str:
+    """Game text without its "[Tag|Shown text]" / "[Text]" markup."""
+    return _MARKUP_RE.sub(lambda m: m.group(2) if m.group(2) is not None else (m.group(3) or ""), str(text))
 
 
 def abbreviate(text: str, limit: int = SUB_MAX_CHARS) -> str:

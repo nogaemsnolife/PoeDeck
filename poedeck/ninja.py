@@ -28,6 +28,7 @@ class Item:
     price: float        # in the game's base_currency
     change_7d: float | None
     icon_url: str
+    level_required: int = 0   # uniques: character level to use it; 0 when none or unknown
 
     @property
     def icon_file(self) -> str:
@@ -136,21 +137,25 @@ def pick_softcore_league(leagues: list[str]) -> str:
     return "Standard"
 
 
-def fetch_exchange(game: Game, league: str, category: str) -> tuple[dict[str, Item], float | None]:
-    """Items of an exchange category and the divine rate, both in the game's base currency.
+def _core_rates(game: Game, core: dict, category: str) -> tuple[float, float | None]:
+    """(factor from poe.ninja's primaryValue to the game's base currency, base currency per divine).
 
-    poe.ninja quotes exchange prices in a per-game primary currency (chaos for PoE 1, divine for
-    PoE 2) and gives "rates": how many of each other core currency one primary buys.
+    Responses with a "core" quote primaryValue in a per-game primary currency (chaos for PoE 1,
+    divine for PoE 2), with "rates": how many of each other core currency one primary buys.
     """
-    data = http_get_json(game.ninja_api + EXCHANGE_PATH.format(league=urllib.parse.quote(league), type=category))
-    meta = {it["id"]: it for it in data.get("items", [])}
-    core = data.get("core", {})
     primary, rates = core.get("primary"), core.get("rates", {})
     to_base = 1.0 if primary == game.base_currency else rates.get(game.base_currency)
     if not to_base:
         raise ValueError(f"poe.ninja gave no {game.base_currency} rate for {category}")
     divines_per_primary = 1.0 if primary == "divine" else rates.get("divine")
-    divine_rate = to_base / divines_per_primary if divines_per_primary else None
+    return to_base, to_base / divines_per_primary if divines_per_primary else None
+
+
+def fetch_exchange(game: Game, league: str, category: str) -> tuple[dict[str, Item], float | None]:
+    """Items of an exchange category and the divine rate, both in the game's base currency."""
+    data = http_get_json(game.ninja_api + EXCHANGE_PATH.format(league=urllib.parse.quote(league), type=category))
+    meta = {it["id"]: it for it in data.get("items", [])}
+    to_base, divine_rate = _core_rates(game, data.get("core", {}), category)
 
     items: dict[str, Item] = {}
     for raw in data.get("lines", []):
@@ -185,8 +190,11 @@ def fetch_category(game: Game, league: str, category: str) -> dict[str, Item]:
 
 
 def fetch_uniques(game: Game, league: str, category: str) -> dict[str, Item]:
-    """Stash item overviews quote chaosValue; only PoE 1 has them, and its base currency is chaos."""
+    """Stash item overviews. PoE 2's carry a "core" and primaryValue like the exchange; PoE 1's quote
+    chaosValue, which is PoE 1's base currency."""
     data = http_get_json(game.ninja_api + ITEM_PATH.format(league=urllib.parse.quote(league), type=category))
+    core = data.get("core")
+    to_base = _core_rates(game, core, category)[0] if core else None
     items: dict[str, Item] = {}
     for raw in data.get("lines", []):
         did = raw.get("detailsId")
@@ -198,12 +206,16 @@ def fetch_uniques(game: Game, league: str, category: str) -> dict[str, Item]:
         links = raw.get("links")
         if isinstance(links, int) and links >= 5:
             bits.append(f"{links}L")
+        if raw.get("corrupted"):  # PoE 2 lists corrupted copies separately
+            bits.append("corrupted")
         change = (raw.get("sparkLine") or {}).get("totalChange")
+        price = float(raw.get("primaryValue") or 0.0) * to_base if to_base else float(raw.get("chaosValue") or 0.0)
         key = f"{category}:{did}"
         items[key] = Item(
             game=game.code, key=key, category=category, name=raw.get("name", did), sub=" · ".join(bits),
-            group=raw.get("baseType") or "", price=float(raw.get("chaosValue") or 0.0),
+            group=raw.get("baseType") or "", price=price,
             change_7d=float(change) if change is not None else None, icon_url=raw.get("icon") or "",
+            level_required=int(raw.get("levelRequired") or 0),
         )
     return items
 

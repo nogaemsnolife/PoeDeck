@@ -20,7 +20,6 @@ import json
 import logging
 import os
 import queue
-import re
 import socket
 import ssl
 import struct
@@ -32,6 +31,7 @@ import urllib.request
 from dataclasses import dataclass, field
 
 from .config import HTTP_TIMEOUT, MAX_LIVE_SEARCHES, USER_AGENT
+from .format import plain_text
 from .games import GAMES, POE1, Game
 
 log = logging.getLogger("poedeck.trade")
@@ -345,7 +345,6 @@ def _online_text(account: dict) -> str:
     return "online"
 
 
-_MARKUP_RE = re.compile(r"\[([^\]|]*)\|([^\]]*)\]|\[([^\]]*)\]")
 # (item field, kind) in the order the game tooltip shows them
 _MOD_FIELDS = (("enchantMods", "enchant"), ("scourgeMods", "enchant"), ("runeMods", "enchant"),
                ("implicitMods", "implicit"), ("fracturedMods", "fractured"), ("explicitMods", "explicit"),
@@ -353,14 +352,9 @@ _MOD_FIELDS = (("enchantMods", "enchant"), ("scourgeMods", "enchant"), ("runeMod
                ("veiledMods", "crafted"), ("utilityMods", "explicit"))
 
 
-def _plain(text: str) -> str:
-    """Drop the trade API's "[Tag|Shown text]" / "[Text]" markup."""
-    return _MARKUP_RE.sub(lambda m: m.group(2) if m.group(2) is not None else (m.group(3) or ""), str(text))
-
-
 def _property_text(prop: dict) -> str:
-    name = _plain(prop.get("name") or "")
-    values = [_plain(v[0]) for v in prop.get("values") or [] if isinstance(v, list) and v]
+    name = plain_text(prop.get("name") or "")
+    values = [plain_text(v[0]) for v in prop.get("values") or [] if isinstance(v, list) and v]
     if prop.get("displayMode") == 3:  # name is a template: "Replaces one {0} Passive Skill"
         for i, v in enumerate(values):
             name = name.replace("{%d}" % i, v)
@@ -382,10 +376,10 @@ def _sockets_text(sockets: list) -> str:
 def _mod_text(mod) -> str:
     """Mods are plain strings in the older API format and {"description", "mods": [{"tier"}]} in the newer one."""
     if isinstance(mod, str):
-        return _plain(mod)
+        return plain_text(mod)
     if not isinstance(mod, dict):
         return ""
-    text = _plain(mod.get("description") or "")
+    text = plain_text(mod.get("description") or "")
     tiers = [m.get("tier") for m in mod.get("mods") or [] if isinstance(m, dict) and m.get("tier")]
     return f"{text}   ({'/'.join(tiers)})" if text and tiers else text
 
